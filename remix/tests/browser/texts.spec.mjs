@@ -284,6 +284,8 @@ test("expired text stays in personal history until explicitly removed", async ({
   await expect(textLink(page, text)).toHaveAccessibleName(/expired/i);
   expect((await history(page))[0].status).toBe("expired");
   await textLink(page, text).click();
+  await expect(page.getByRole("heading", { name: "Content Expired" })).toBeVisible();
+  await expect(page.locator(".deleted-share-name")).toHaveText("Expiry fixture");
   await expect(page.locator(".deleted-share").getByRole("status")).toContainText("This text share has expired");
   await expect(page.locator(".monaco-editor")).toHaveCount(0);
   await expect(textLink(page, text)).toBeVisible();
@@ -317,7 +319,7 @@ test.describe("text format on touch screens", () => {
 
 test("the original Deleted page and expired file records share one view", async ({ page, application, redis }, testInfo) => {
   await page.goto(application.baseURL + "/deleted");
-  await expect(page.locator(".deleted-share").getByRole("heading", { name: "Deleted" })).toBeVisible();
+  await expect(page.locator(".deleted-share").getByRole("heading", { name: "Content Expired" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Delete from my list" })).toHaveCount(0);
 
   const id = "f7".repeat(20);
@@ -341,7 +343,8 @@ test("the original Deleted page and expired file records share one view", async 
   const sidebarFile = page.locator(`#sidebar nav a[href="${path}"]`);
   await expect(sidebarFile).toHaveAccessibleName(/expired/i);
   const expired = page.locator(".deleted-share");
-  await expect(expired.getByRole("heading", { name: "Expired example.txt" })).toBeVisible();
+  await expect(expired.getByRole("heading", { name: "Content Expired" })).toBeVisible();
+  await expect(expired.locator(".deleted-share-name")).toHaveText("Expired example.txt");
   await expect(expired.getByRole("status")).toContainText("This file share has expired");
   await expect(page.getByRole("button", { name: "Seed" })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("w2w-expired-file.png") });
@@ -351,6 +354,7 @@ test("the original Deleted page and expired file records share one view", async 
   await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
 
   await page.goto(application.baseURL + path);
-  await expect(expired.getByRole("heading", { name: "File share unavailable" })).toBeVisible();
+  await expect(expired.getByRole("heading", { name: "Content Expired" })).toBeVisible();
+  await expect(expired.locator(".deleted-share-name")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Delete from my list" })).toHaveCount(0);
 });

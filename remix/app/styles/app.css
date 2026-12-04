@@ -767,9 +767,10 @@ body:has(.transfer-status) #detail {
   justify-content: center;
   gap: 1rem;
   text-align: center;
+  color: #656b73;
 }
 .deleted-share > svg {
-  opacity: .45;
+  color: #91969d;
 }
 .deleted-share > h1 {
   margin: 0;
@@ -779,8 +780,16 @@ body:has(.transfer-status) #detail {
 }
 .deleted-share > p {
   margin: 0;
-  max-width: 36ch;
+  max-width: min(100%, 40ch);
+  overflow-wrap: anywhere;
+}
+.deleted-share .deleted-share-name {
+  font-weight: 600;
+}
+.deleted-share h1 + .deleted-share-name {
+  margin-top: -.45rem;
 }
 .deleted-share button {
+  color: #545b64;
   min-height: 44px;
 }

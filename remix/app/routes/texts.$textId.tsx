@@ -78,7 +78,7 @@ function ExpiredText({ textId }: { textId: string }) {
     if (textId) try { setTextAvailability([textId], [textId]); } catch { /* The expiry page still works. */ }
   }, [textId]);
   return <DeletedShare
-    title={saved?.title || "Text share expired"}
+    itemName={saved?.title}
     message="This text share has expired and its contents are no longer available."
     onRemove={saved ? () => {
       try { forgetText(textId); } catch { return; }
