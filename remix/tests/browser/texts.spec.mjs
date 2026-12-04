@@ -201,10 +201,25 @@ test("rename in the filename field keeps the text, URL and token", async ({ page
 });
 
 test("the saved editor format travels with the share and Delete only removes personal history", async ({ page, browser, application, redis }, testInfo) => {
-  const text = await createText(page, application);
-  await setContent(page, "const count: number = 42;");
-  await page.getByRole("textbox", { name: "Text filename" }).fill("Demo TypeScript");
+  // Existing saved shares predate the language field. Reopen their original UUID URL.
+  const created = await page.request.post(application.baseURL + "/api/new/text", { maxRedirects: 0 });
+  expect(created.status()).toBe(302);
+  const path = created.headers().location;
+  const text = { path, id: path.split("/").pop() };
+  const legacy = await page.request.post(application.baseURL + path, { form: {
+    intent: "save", content: "const count: number = 42;",
+  } });
+  expect(legacy.ok()).toBe(true);
+  const original = JSON.parse(await redis.get(`w2w:v2:share:text:${text.id}`));
+  text.token = original.token;
+  expect(original).not.toHaveProperty("language");
+  expect(original).not.toHaveProperty("draft");
+  await page.goto(application.baseURL + path);
+  await editorReady(page);
   const format = page.getByRole("combobox", { name: "Select programming language" });
+  await expect(format).toHaveText("Markdown");
+  expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getModel().getLanguageId())).toBe("markdown");
+  await page.getByRole("textbox", { name: "Text filename" }).fill("Demo TypeScript");
   await format.press("Space");
   await expect(page.getByRole("listbox")).toBeVisible();
   await expect(page.getByRole("option", { name: "Markdown", exact: true })).toBeFocused();
@@ -234,6 +249,7 @@ test("the saved editor format travels with the share and Delete only removes per
     expect(await history(page)).toEqual([]);
     expect(JSON.parse(await redis.get(`w2w:v2:share:text:${text.id}`))).toEqual(stored);
     expect(await redis.exists(`w2w:v2:token:${text.token}`)).toBe(1);
+    expect(new URL(reader.url()).pathname).toBe(text.path);
     await reader.reload();
     await editorReady(reader);
     await expect(reader.getByRole("combobox", { name: "Select programming language" })).toHaveText("TypeScript");
