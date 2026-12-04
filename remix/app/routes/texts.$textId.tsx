@@ -16,7 +16,8 @@ import { toast } from "sonner";
 import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from "~/utils/text.server";
 import { getTextTitle } from "~/utils/text-title";
 import { ShareValidationError } from "~/utils/share.server";
-import { rememberText, type TextSummary } from "~/utils/texts.local";
+import { isTextLanguage, textLanguages, type TextLanguage } from "~/utils/text-language";
+import { forgetText, rememberText, type TextSummary } from "~/utils/texts.local";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
   const text = params.textId ? await getTextByTextId(params.textId) : null;
@@ -44,7 +45,9 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
       if (typeof content !== "string") throw new ShareValidationError("Text content is required");
       const title = form.get("title");
       if (title !== null && typeof title !== "string") throw new ShareValidationError("Invalid text title");
-      const text = await updateTextByTextId(params.textId, { content, title: title ?? undefined });
+      const language = form.get("language");
+      if (language !== null && !isTextLanguage(language)) throw new ShareValidationError("Invalid text format");
+      const text = await updateTextByTextId(params.textId, { content, title: title ?? undefined, language: language ?? undefined });
       return data(text
         ? { success: true, message: "Saved successfully", text: {
           id: text.id, token: text.token, lastAccessedAt: text.lastAccessedAt,
@@ -78,8 +81,8 @@ export default function TextEditor() {
   const [content, setContent] = useState(
     text.content ?? "# Welcome\n\nStart typing...",
   );
-  // Editor language is a temporary viewing preference, not saved document data.
-  const [language, setLanguage] = useState("markdown");
+  const [editedLanguage, setEditedLanguage] = useState<TextLanguage | null>(null);
+  const language = editedLanguage ?? text.language ?? "markdown";
   const [editedTitle, setEditedTitle] = useState<string | null>(null);
   const title = editedTitle ?? getTextTitle(text);
   const currentTextIdRef = useRef(text.id);
@@ -87,7 +90,7 @@ export default function TextEditor() {
     if (text.id !== currentTextIdRef.current) {
       setContent(text.content);
       setEditedTitle(null);
-      setLanguage("markdown");
+      setEditedLanguage(null);
       currentTextIdRef.current = text.id;
     }
   }, [text]);
@@ -119,8 +122,9 @@ export default function TextEditor() {
     formData.append("intent", "save");
     formData.append("content", editorRef.current?.getValue() ?? content);
     if (editedTitle !== null) formData.append("title", editedTitle);
+    if (editedLanguage !== null) formData.append("language", editedLanguage);
     submit(formData, { method: "post", action: `/texts/${text.id}` });
-  }, [busy, content, editedTitle, submit, text.id]);
+  }, [busy, content, editedTitle, editedLanguage, submit, text.id]);
 
   const shownActionDataRef = useRef<typeof actionData>(undefined);
   useEffect(() => {
@@ -132,6 +136,7 @@ export default function TextEditor() {
     if (actionData.success) {
       if (actionData.text) {
         setEditedTitle(null);
+        setEditedLanguage(null);
         try { rememberText(actionData.text); }
         catch { /* The history store displays a storage error; the server save succeeded. */ }
       }
@@ -192,9 +197,15 @@ export default function TextEditor() {
     };
   }, [handleSave]);
 
-  const handleClose = () => {
+  const handleDelete = () => {
     if (busy) return;
-    if (!text.draft) { navigate("/"); return; }
+    if (!text.draft) {
+      try { forgetText(text.id); }
+      catch { return; }
+      toast.success("Removed from your list. The share link still works.");
+      navigate("/");
+      return;
+    }
     setIsCancelling(true);
     submit({ intent: "cancel" }, { method: "post", action: `/texts/${text.id}` });
   };
@@ -205,21 +216,6 @@ export default function TextEditor() {
       toast.success("Token copied to clipboard");
     }
   };
-
-  const languages = [
-    { value: "markdown", label: "Markdown" },
-    { value: "javascript", label: "JavaScript" },
-    { value: "typescript", label: "TypeScript" },
-    { value: "python", label: "Python" },
-    { value: "java", label: "Java" },
-    { value: "cpp", label: "C++" },
-    { value: "csharp", label: "C#" },
-    { value: "html", label: "HTML" },
-    { value: "css", label: "CSS" },
-    { value: "json", label: "JSON" },
-    { value: "sql", label: "SQL" },
-    { value: "plaintext", label: "Plain Text" },
-  ];
 
   return (
     <div id="text-editor-container">
@@ -256,11 +252,12 @@ export default function TextEditor() {
         <div id="text-editor-header-right">
           <select
             value={language}
-            onChange={(e) => setLanguage(e.target.value)}
+            onChange={(e) => { if (isTextLanguage(e.target.value)) setEditedLanguage(e.target.value); }}
+            disabled={busy}
             title="Select programming language"
             aria-label="Select programming language"
           >
-            {languages.map((lang) => (
+            {textLanguages.map((lang) => (
               <option key={lang.value} value={lang.value}>
                 {lang.label}
               </option>
@@ -275,9 +272,9 @@ export default function TextEditor() {
               ? "Saving..."
               : "Save"}
           </button>
-          <button className="text-close-button" onClick={handleClose} disabled={busy} style={{ position: "relative", color: "#f44250", cursor: busy ? "wait" : "pointer", opacity: 1 }}>
+          <button className="text-close-button" onClick={handleDelete} disabled={busy} title={text.draft ? "Discard this unsaved draft" : "Remove from your list only. The share link stays active."} style={{ position: "relative", color: "#f44250", cursor: busy ? "wait" : "pointer", opacity: 1 }}>
             <span aria-hidden style={{ visibility: "hidden" }}>Delete</span>
-            <span style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center" }}>{text.draft ? "Cancel" : "Close"}</span>
+            <span style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center" }}>{text.draft ? "Cancel" : "Delete"}</span>
           </button>
         </div>
       </div>

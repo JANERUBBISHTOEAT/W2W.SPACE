@@ -208,7 +208,8 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal(saved.id, created.id);
     assert.equal(saved.token, created.token);
     assert.equal(saved.title, "共享标题");
-    assert.deepEqual(Object.keys(saved).sort(), ["content", "id", "lastAccessedAt", "title", "token"]);
+    assert.equal(saved.language, "python");
+    assert.deepEqual(Object.keys(saved).sort(), ["content", "id", "language", "lastAccessedAt", "title", "token"]);
     assert.equal(saved.draft, undefined);
     response = await first(`/token/${created.token}`);
     assert.equal(response.headers.get("location"), text.path);
@@ -220,6 +221,7 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     saved = await readText(first, text.data);
     assert.equal(saved.content, "");
     assert.equal(saved.title, "共享标题");
+    assert.equal(saved.language, "python");
     assert.equal((await first(text.path, { intent: "delete" })).status, 400);
     const key = `w2w:v2:share:text:${text.id}`;
     await redis.pexpire(key, 10000);

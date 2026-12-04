@@ -65,6 +65,24 @@ export function rememberText(text: TextSummary): LocalText {
   return record;
 }
 
+export function forgetText(id: string): void {
+  forgetTexts([id]);
+}
+
+export function forgetTexts(ids: readonly string[], quiet = false): void {
+  const removed = new Set(ids);
+  const texts = listLocalTexts();
+  const remaining = texts.filter((text) => !removed.has(text.id));
+  if (remaining.length === texts.length) return;
+  try { localStorage.setItem(LOCAL_TEXTS_KEY, JSON.stringify(remaining)); }
+  catch {
+    const message = "This browser could not remove the text from your list.";
+    if (!quiet) toast.error(message);
+    throw new Error(message);
+  }
+  window.dispatchEvent(new Event(changeEvent));
+}
+
 export function useLocalTexts() {
   const [texts, setTexts] = useState<LocalText[]>([]);
   useEffect(() => {

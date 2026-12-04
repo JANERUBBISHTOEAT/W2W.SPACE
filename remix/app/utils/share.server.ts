@@ -3,6 +3,7 @@ import { config } from "dotenv";
 import Redis from "ioredis";
 import { FIELD_MAX_SIZE, TEXT_MAX_SIZE } from "./constants";
 import { normalizeInfoHash } from "./infohash";
+import { isTextLanguage, type TextLanguage } from "./text-language";
 export { normalizeInfoHash } from "./infohash";
 
 config();
@@ -21,7 +22,7 @@ export type FileShare = SharedRecord & {
   size: number;
   type: string;
 };
-export type TextShare = SharedRecord & { content: string; title?: string; draft?: true };
+export type TextShare = SharedRecord & { content: string; title?: string; language?: TextLanguage; draft?: true };
 export type FileMetadata = { magnet: string; filename?: string; size?: number; type?: string };
 
 export class ShareValidationError extends Error {}
@@ -121,6 +122,7 @@ if ARGV[5] == 'edit' then
   if ARGV[8] == "title" then
     if ARGV[9] == "" then record.title = nil else record.title = ARGV[9] end
   end
+  if ARGV[10] ~= "" then record.language = ARGV[10] end
   record.draft = nil
 end
 return renew(KEYS[1], record)
@@ -206,12 +208,12 @@ async function publish<T extends SharedRecord>(kind: ShareKind, record: Omit<T, 
   }
   throw new Error("Unable to allocate a unique sharing token");
 }
-async function read<T>(kind: ShareKind, id: string, touch: boolean, content?: string, expectedToken = "", title?: string): Promise<T | null> {
+async function read<T>(kind: ShareKind, id: string, touch: boolean, content?: string, expectedToken = "", title?: string, language?: TextLanguage): Promise<T | null> {
   if (kind === "file") {
     try { id = normalizeInfoHash(id); } catch { return null; }
   } else if (!/^[a-f\d-]{36}$/i.test(id)) return null;
   const raw = touch
-    ? await redis.eval(accessLua, 1, recordKey(kind, id), ...argumentsFor(kind), content === undefined ? "access" : "edit", content ?? "", expectedToken, title === undefined ? "" : "title", title ?? "")
+    ? await redis.eval(accessLua, 1, recordKey(kind, id), ...argumentsFor(kind), content === undefined ? "access" : "edit", content ?? "", expectedToken, title === undefined ? "" : "title", title ?? "", language ?? "")
     : await redis.get(recordKey(kind, id));
   return typeof raw === "string" ? JSON.parse(raw) as T : null;
 }
@@ -232,15 +234,25 @@ export function createTextShare(content = "# Welcome to Text Editor\n\nStart typ
   checkedString(content, "text content", TEXT_MAX_SIZE);
   return publish<TextShare>("text", { id: randomUUID(), content, ...(options.draft ? { draft: true as const } : {}) });
 }
+export async function missingTextShares(ids: string[]) {
+  const checks = redis.pipeline();
+  for (const id of ids) checks.exists(recordKey("text", id));
+  const results = await checks.exec();
+  if (!results || results.length !== ids.length || results.some(([error]) => error)) {
+    throw new Error("Could not check text shares");
+  }
+  return ids.filter((_, index) => results[index][1] === 0);
+}
 export function getTextShare(id: string) { return read<TextShare>("text", id, false); }
 export function accessTextShare(id: string) { return read<TextShare>("text", id, true); }
-export function editTextShare(id: string, content: string, title?: string) {
+export function editTextShare(id: string, content: string, title?: string, language?: TextLanguage) {
   checkedString(content, "text content", TEXT_MAX_SIZE);
   if (title !== undefined) {
     title = checkedString(title, "text title").trim();
     if (title.length > 80 || /[\r\n]/u.test(title)) throw new ShareValidationError("Invalid text title");
   }
-  return read<TextShare>("text", id, true, content, "", title);
+  if (language !== undefined && !isTextLanguage(language)) throw new ShareValidationError("Invalid text format");
+  return read<TextShare>("text", id, true, content, "", title, language);
 }
 /** Cancelling a fresh editor can never delete a text saved by another tab. */
 export async function cancelTextDraft(id: string): Promise<boolean> {

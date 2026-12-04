@@ -89,13 +89,13 @@ test("Cancel removes a new text and releases its token without creating history"
   await expect(textLink(page, text)).toHaveCount(0);
 });
 
-test("Save and Ctrl+S keep one browser-local sidebar entry that survives Close and reload", async ({ page, context, browser, application, redis }, testInfo) => {
+test("Save and Ctrl+S keep one browser-local sidebar entry that survives ordinary navigation and reload", async ({ page, context, browser, application, redis }, testInfo) => {
   const text = await createText(page, application);
   const firstContent = "# Saved browser note\nFirst saved content.";
   await setContent(page, firstContent);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(textLink(page, text)).toContainText(`Saved browser note #${text.token}`);
-  await expect(page.getByRole("button", { name: "Close", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
   await expect.poll(async () => (await history(page)).length).toBe(1);
   const firstRecord = (await history(page))[0];
   expect(firstRecord.id).toBe(text.id);
@@ -111,7 +111,7 @@ test("Save and Ctrl+S keep one browser-local sidebar entry that survives Close a
   await page.keyboard.press("Control+s");
   await expect(textLink(page, text)).toContainText(`Renamed browser note #${text.token}`);
   expect(await history(page)).toHaveLength(1);
-  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.goto(application.baseURL + "/");
   await expect(page).toHaveURL(application.baseURL + "/");
   const stored = JSON.parse(await redis.get(`w2w:v2:share:text:${text.id}`));
   expect(stored.content).toBe(updatedContent);
@@ -123,7 +123,7 @@ test("Save and Ctrl+S keep one browser-local sidebar entry that survives Close a
   await textLink(page, text).click();
   await editorReady(page);
   expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe(updatedContent);
-  await expect(page.getByRole("button", { name: "Close", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
   const secondTab = await context.newPage();
   await secondTab.goto(application.baseURL + "/");
   await expect(textLink(secondTab, text)).toContainText("Renamed browser note");
@@ -198,4 +198,65 @@ test("rename in the filename field keeps the text, URL and token", async ({ page
   const screenshot = testInfo.outputPath("w2w-renamed-text.png");
   await page.screenshot({ path: screenshot });
   await testInfo.attach("renamed and reloaded", { path: screenshot, contentType: "image/png" });
+});
+
+test("the saved editor format travels with the share and Delete only removes personal history", async ({ page, browser, application, redis }, testInfo) => {
+  const text = await createText(page, application);
+  await setContent(page, "const count: number = 42;");
+  await page.getByRole("textbox", { name: "Text filename" }).fill("Demo TypeScript");
+  const format = page.getByRole("combobox", { name: "Select programming language" });
+  await format.selectOption("typescript");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(textLink(page, text)).toContainText("Demo TypeScript");
+
+  const other = await browser.newContext();
+  try {
+    await localEditorAssets(other, application);
+    const reader = await other.newPage();
+    await reader.goto(application.baseURL + text.path);
+    await editorReady(reader);
+    await expect(reader.getByRole("combobox", { name: "Select programming language" })).toHaveValue("typescript");
+    expect(await reader.evaluate(() => globalThis.monaco.editor.getEditors()[0].getModel().getLanguageId())).toBe("typescript");
+    const stored = JSON.parse(await redis.get(`w2w:v2:share:text:${text.id}`));
+    await expect(page.getByText("Saved successfully", { exact: true })).toBeHidden({ timeout: 8000 });
+    await page.screenshot({ path: testInfo.outputPath("w2w-synced-format-delete.png") });
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(page).toHaveURL(application.baseURL + "/");
+    await expect(textLink(page, text)).toHaveCount(0);
+    expect(await history(page)).toEqual([]);
+    expect(JSON.parse(await redis.get(`w2w:v2:share:text:${text.id}`))).toEqual(stored);
+    expect(await redis.exists(`w2w:v2:token:${text.token}`)).toBe(1);
+    await reader.reload();
+    await editorReady(reader);
+    await expect(reader.getByRole("combobox", { name: "Select programming language" })).toHaveValue("typescript");
+    expect(await reader.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe("const count: number = 42;");
+  } finally { await other.close(); }
+});
+
+test("only a confirmed expired text is removed from personal history", async ({ page, application, redis }) => {
+  const text = await createText(page, application);
+  await setContent(page, "# Expiry fixture");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(textLink(page, text)).toBeVisible();
+  const key = `w2w:v2:share:text:${text.id}`;
+  const token = `w2w:v2:token:${text.token}`;
+  await redis.pexpire(key, 8000);
+  await redis.pexpire(token, 8000);
+  const status = await page.request.post(application.baseURL + "/api/texts/status", { data: { ids: [text.id] } });
+  expect(await status.json()).toEqual({ missing: [] });
+  expect(await redis.pttl(key)).toBeLessThanOrEqual(8000);
+  await redis.pexpire(key, 1);
+  await redis.pexpire(token, 1);
+  await expect.poll(() => redis.exists(key, token)).toBe(0);
+
+  const checkUrl = "**/api/texts/status";
+  await page.route(checkUrl, route => route.fulfill({ status: 503, json: { error: "Temporarily unavailable" } }));
+  const offline = page.waitForResponse(response => new URL(response.url()).pathname === "/api/texts/status");
+  await page.goto(application.baseURL + "/");
+  expect((await offline).status()).toBe(503);
+  await expect(textLink(page, text)).toBeVisible();
+  await page.unroute(checkUrl);
+  await page.reload();
+  await expect(textLink(page, text)).toHaveCount(0);
+  expect(await history(page)).toEqual([]);
 });

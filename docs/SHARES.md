@@ -34,25 +34,28 @@ the local File to its canonical infoHash and changes the page URL to
 `/files/:infoHash`. This URL works in another browser. The short token is an
 atomically allocated alias of that same Share, not a second file identity.
 
-Text uses a single TextShare: random stable ID, content, optional custom title, token and
+Text uses a single TextShare: random stable ID, content, optional custom title, optional editor language, token and
 `lastAccessedAt`. Anyone with its link can read or edit. Equal content does not
 merge documents. Newly created empty texts additionally have `draft: true` until
 the first successful Save, which removes that flag atomically. Explicit Cancel
 deletes an unsaved draft and its matching token alias. Cancel cannot delete an
 already saved text, including one saved by another tab in the meantime. Existing
-texts without the flag are treated as saved. Close leaves a saved document
-available to others.
+texts without the flag are treated as saved. Delete on a saved text removes only this browser’s history entry. It leaves
+the shared document and token available to others.
 
 The text filename can be edited above the document and saved with the Save button or
 the editor shortcut. The custom title is separate from the body and does not alter
 the share URL or token. Older texts without a custom title use the first nonblank
-line; clearing the custom title returns to that default.
+line; clearing the custom title returns to that default. Save also persists any
+changed editor language, and opening the same link in another browser restores
+that language. Older shares default to Markdown.
 
 A successful Save records a text summary in this browser's local storage
 (`w2w.texts.v1`) and displays it in the sidebar. Repeated saves update the same
 entry; cancelled drafts and failed saves do not add history. Summaries contain
 only the ID, token, displayed title and timestamps, never the text
-body. They do not create server-side user collections or ownership. The editor
+body. History checks remove only text IDs that Redis confirms no longer exist,
+and never renew their lifetime. Unavailable checks leave the history unchanged. They do not create server-side user collections or ownership. The editor
 label is derived from content; its language selection is a temporary view
 preference.
 

@@ -25,7 +25,7 @@ import { randomUUID } from "node:crypto";
 import { commitSession, getSession, getUserSession, getVisitorSession } from "~/utils/session.server";
 import { getLocalFile, putLocalFile, useLocalFiles } from "~/utils/files.local";
 import type { PublicShare } from "~/utils/files.local";
-import { useLocalTexts } from "~/utils/texts.local";
+import { forgetTexts, useLocalTexts } from "~/utils/texts.local";
 
 export const links: LinksFunction = () => [
   { rel: "stylesheet", href: appStyles },
@@ -74,6 +74,43 @@ export default function App() {
     }
     return () => { cancelled = true; };
   }, [shareIds]);
+  const textIds = texts.map(({ id }) => id).sort().join(",");
+  useEffect(() => {
+    if (!textIds) return;
+    const ids = textIds.split(",");
+    const controller = new AbortController();
+    let lastCheck: number | null = null;
+    async function check() {
+      if (controller.signal.aborted || !navigator.onLine ||
+          (lastCheck !== null && Date.now() - lastCheck < 30_000)) return;
+      lastCheck = Date.now();
+      for (let start = 0; start < ids.length && !controller.signal.aborted; start += 24) {
+        const batch = ids.slice(start, start + 24);
+        try {
+          const response = await fetch("/api/texts/status", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ids: batch }),
+            signal: controller.signal,
+          });
+          if (!response.ok || controller.signal.aborted) continue;
+          const result: { missing?: unknown } = await response.json();
+          if (controller.signal.aborted || !Array.isArray(result.missing)) continue;
+          const missing = result.missing.filter((id): id is string => typeof id === "string" && batch.includes(id));
+          if (missing.length) forgetTexts(missing, true);
+        } catch { /* Network and storage errors never remove local text history. */ }
+      }
+    }
+    void check();
+    const retryOnline = () => { lastCheck = null; void check(); };
+    window.addEventListener("focus", check);
+    window.addEventListener("online", retryOnline);
+    return () => {
+      controller.abort();
+      window.removeEventListener("focus", check);
+      window.removeEventListener("online", retryOnline);
+    };
+  }, [textIds]);
   const query = q?.toLowerCase();
   const allItems = [
     ...files.filter((file) => !query || `${file.displayName} ${file.notes} ${file.share?.token || ""}`.toLowerCase().includes(query))

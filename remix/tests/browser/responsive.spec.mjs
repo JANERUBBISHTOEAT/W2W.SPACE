@@ -293,7 +293,7 @@ test.describe("responsive layout", () => {
     await editorReady(page);
     expect(await sidebarWidth(page)).toBeCloseTo(expandedWidth, 0);
     await insideViewport(page, page.getByRole("button", { name: "Save", exact: true }));
-    await insideViewport(page, page.getByRole("button", { name: "Close", exact: true }));
+    await insideViewport(page, page.getByRole("button", { name: "Delete", exact: true }));
     await noHorizontalOverflow(page);
     await noOuterVerticalScroll(page);
     await capture(page, testInfo, `${browserName}-desktop-expanded-text`);
@@ -360,7 +360,7 @@ test.describe("responsive layout", () => {
       ["copy", page.getByRole("button", { name: "Copy", exact: true })],
       ["language", page.getByRole("combobox", { name: "Select programming language" })],
       ["save", page.getByRole("button", { name: "Save", exact: true })],
-      ["close", page.getByRole("button", { name: "Close", exact: true })],
+      ["close", page.getByRole("button", { name: "Delete", exact: true })],
     ];
     const measureText = element => {
       const style = getComputedStyle(element);
@@ -641,7 +641,7 @@ test.describe("responsive layout", () => {
         if (phone) await phoneShell(page);
         else expect(await sidebarWidth(page)).toBeCloseTo(288, 0);
         await insideViewport(page, page.getByRole("button", { name: "Save", exact: true }));
-        await insideViewport(page, page.getByRole("button", { name: "Close", exact: true }));
+        await insideViewport(page, page.getByRole("button", { name: "Delete", exact: true }));
         await insideViewport(page, page.getByRole("combobox", { name: "Select programming language" }));
         const editorBox = await page.locator("#text-editor-wrapper").boundingBox();
         expect(editorBox.width).toBeGreaterThan(200);
@@ -688,7 +688,7 @@ test.describe("responsive layout", () => {
       await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].setValue("# Mobile saved note\nSaved from the phone toolbar."));
       const savedPath = new URL(page.url()).pathname;
       await page.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(page.getByRole("button", { name: "Close", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
       await capture(page, testInfo, `${browserName}-phone-saved-text-editor`);
       await page.locator("#mobile-sidebar-toggle").click();
       const savedLink = page.locator(`#sidebar nav a[href="${savedPath}"]`);
