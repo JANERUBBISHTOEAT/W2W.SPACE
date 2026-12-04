@@ -14,7 +14,7 @@ import {
   useMatches,
   useNavigation,
 } from "react-router";
-import { Toaster } from "sonner";
+import Notifications from "~/components/Notifications";
 import TransferStatus from "~/components/TransferStatus";
 import Sidebar from "~/components/Sidebar";
 import appStyles from "~/styles/app.css?url";
@@ -135,7 +135,7 @@ export default function App() {
         <Links />
       </head>
       <body>
-        <Toaster richColors position="top-center" />
+        <Notifications />
         <TransferStatus />
         <Sidebar items={allItems} q={q} searching={Boolean(searching)} />
         <div

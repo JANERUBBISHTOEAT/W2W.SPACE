@@ -412,3 +412,28 @@ test("an expired saved text is restored in a new share after browser reload", as
   }), restored.id);
   expect(stored).toBeUndefined();
 });
+
+test("save notifications do not stack and their body, close button and copy action work", async ({ page, context, application, redis }, testInfo) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const text = await createText(page, application);
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  const notice = page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: "Saved successfully" });
+  for (let i = 1; i <= 3; i++) {
+    await setContent(page, `save ${i}`);
+    await save.click();
+    await expect.poll(async () => JSON.parse(await redis.get(`w2w:v2:share:text:${text.id}`)).content).toBe(`save ${i}`);
+    await expect(notice).toHaveCount(1);
+    await expect(notice).toBeVisible();
+  }
+  await notice.screenshot({ path: testInfo.outputPath("w2w-dismissible-toast.png") });
+  await notice.getByText("Saved successfully").click();
+  await expect(notice).toHaveCount(0);
+  await save.click();
+  await expect(notice).toBeVisible();
+  await notice.getByRole("button", { name: "Copy token" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text.token);
+  await expect(page.getByText("Copied!", { exact: true })).toBeVisible();
+  const copied = page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: "Copied!" });
+  await copied.getByRole("button", { name: "Dismiss notification" }).click();
+  await expect(copied).toHaveCount(0);
+});

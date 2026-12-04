@@ -805,3 +805,7 @@ body:has(.transfer-status) #detail {
   justify-content: center;
   gap: .75rem;
 }
+
+.notifications [data-sonner-toast][data-dismissible="true"]:has([data-close-button]) {
+  cursor: pointer;
+}

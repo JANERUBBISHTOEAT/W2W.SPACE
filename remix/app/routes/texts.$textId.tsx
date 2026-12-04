@@ -171,6 +171,7 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
   }, [busy, content, editedTitle, editedLanguage, submit, text.id]);
 
   const shownActionDataRef = useRef<typeof actionData>(undefined);
+  const lastSavedToastId = useRef<string | number>();
   useEffect(() => {
     if (!actionData) return;
     if (shownActionDataRef.current === actionData) return;
@@ -186,7 +187,8 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
       }
       const msg = actionData.message || "Saved successfully";
       const token = actionData.text?.token;
-      toast.success(msg, {
+      if (lastSavedToastId.current !== undefined) toast.dismiss(lastSavedToastId.current);
+      lastSavedToastId.current = toast.success(msg, {
         ...(token
           ? {
               action: {
