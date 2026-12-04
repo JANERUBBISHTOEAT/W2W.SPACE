@@ -53,14 +53,16 @@
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.1"
+      "minimatch": "11.0.8"
     },
     "tar": "^7.5.22",
-    "dompurify": "^3.4.17",
+    "dompurify": "3.5.0",
     "esbuild": "^0.25.0",
     "bittorrent-tracker": {
       "ip": "npm:@webpod/ip@0.6.1"
-    }
+    },
+    "cross-spawn": "7.1.0",
+    "ws": "8.23.0"
   },
   "engines": {
     "node": ">=24.22.1 <25"
