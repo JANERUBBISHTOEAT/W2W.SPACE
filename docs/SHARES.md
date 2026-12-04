@@ -84,7 +84,7 @@ site data removal or private browsing can prevent retention; there is no
 synchronized backup. A historically expired item with no local bytes cannot be
 recovered.
 
-On an expired item, Delete from my list removes the history and IndexedDB
+On an expired item, Delete Permanently removes the history and IndexedDB
 copy. It does not remove files saved independently to the Downloads folder.
 Restore and share explicitly publishes a new text link, or seeds the saved
 file bytes from this browser and registers the file share again. The same file

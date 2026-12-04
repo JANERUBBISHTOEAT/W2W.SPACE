@@ -23,7 +23,7 @@ export default function DeletedShare({ itemName, onRemove, onRestore, availabili
       <h1 id="deleted-share-title">Content Expired</h1>
       {itemName && <p className="deleted-share-name">{itemName}</p>}
       {onRemove && <div className="file-actions deleted-share-actions">
-        <button type="button" disabled={busy} onClick={() => void act(onRemove)}>Delete from my list</button>
+        <button type="button" disabled={busy} onClick={() => void act(onRemove)}>Delete Permanently</button>
         {onRestore && <button type="button" disabled={busy || availability !== "available"} onClick={() => void act(onRestore)}>Restore and share</button>}
       </div>}
       {availability === "missing" && <small>No local copy in this browser.</small>}

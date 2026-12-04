@@ -195,7 +195,7 @@ test("a sent file can be reseeded after sharing expires and its local copy can b
     const expired = await sender.context.newPage();
     await expired.goto(application.baseURL + "/files/" + id);
     await expect(expired.getByRole("button", { name: "Restore and share" })).toBeEnabled();
-    await expired.getByRole("button", { name: "Delete from my list" }).click();
+    await expired.getByRole("button", { name: "Delete Permanently" }).click();
     await expect(expired).toHaveURL(application.baseURL + "/");
     expect(await localFileCopy(expired, id)).toBeNull();
   } finally {

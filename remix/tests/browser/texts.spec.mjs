@@ -291,7 +291,7 @@ test("expired text stays in personal history until explicitly removed", async ({
   await expect(page.locator(".monaco-editor")).toHaveCount(0);
   await expect(textLink(page, text)).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("w2w-expired-text-kept.png") });
-  await page.getByRole("button", { name: "Delete from my list" }).click();
+  await page.getByRole("button", { name: "Delete Permanently" }).click();
   await expect(page).toHaveURL(application.baseURL + "/");
   await expect(textLink(page, text)).toHaveCount(0);
   expect(await history(page)).toEqual([]);
@@ -321,7 +321,7 @@ test.describe("text format on touch screens", () => {
 test("the original Deleted page and expired file records share one view", async ({ page, application, redis }, testInfo) => {
   await page.goto(application.baseURL + "/deleted");
   await expect(page.locator(".deleted-share").getByRole("heading", { name: "Content Expired" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Delete from my list" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Delete Permanently" })).toHaveCount(0);
 
   const id = "f7".repeat(20);
   const path = `/files/${id}`;
@@ -351,7 +351,7 @@ test("the original Deleted page and expired file records share one view", async 
   await expect(expired.locator(".fa-trash")).toBeVisible();
   await expect(page.getByRole("button", { name: "Seed" })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("w2w-expired-file.png") });
-  await expired.getByRole("button", { name: "Delete from my list" }).click();
+  await expired.getByRole("button", { name: "Delete Permanently" }).click();
   await expect(page).toHaveURL(application.baseURL + "/");
   await expect(sidebarFile).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
@@ -359,7 +359,7 @@ test("the original Deleted page and expired file records share one view", async 
   await page.goto(application.baseURL + path);
   await expect(expired.getByRole("heading", { name: "Content Expired" })).toBeVisible();
   await expect(expired.locator(".deleted-share-name")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Delete from my list" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Delete Permanently" })).toHaveCount(0);
 });
 
 test("an expired saved text is restored in a new share after browser reload", async ({ page, application, redis }, testInfo) => {
@@ -397,7 +397,7 @@ test("an expired saved text is restored in a new share after browser reload", as
   await expect.poll(() => redis.exists(`w2w:v2:share:text:${restored.id}`)).toBe(0);
   await page.reload();
   await expect(restore).toBeEnabled();
-  await page.getByRole("button", { name: "Delete from my list" }).click();
+  await page.getByRole("button", { name: "Delete Permanently" }).click();
   await expect(page).toHaveURL(application.baseURL + "/");
   expect(await history(page)).toEqual([]);
   await expect(page).toHaveTitle("W2W");
