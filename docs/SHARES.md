@@ -34,7 +34,7 @@ the local File to its canonical infoHash and changes the page URL to
 `/files/:infoHash`. This URL works in another browser. The short token is an
 atomically allocated alias of that same Share, not a second file identity.
 
-Text uses a single TextShare: random stable ID, content, token and
+Text uses a single TextShare: random stable ID, content, optional custom title, token and
 `lastAccessedAt`. Anyone with its link can read or edit. Equal content does not
 merge documents. Newly created empty texts additionally have `draft: true` until
 the first successful Save, which removes that flag atomically. Explicit Cancel
@@ -43,10 +43,15 @@ already saved text, including one saved by another tab in the meantime. Existing
 texts without the flag are treated as saved. Close leaves a saved document
 available to others.
 
+The text filename can be edited above the document and saved with the Save button or
+the editor shortcut. The custom title is separate from the body and does not alter
+the share URL or token. Older texts without a custom title use the first nonblank
+line; clearing the custom title returns to that default.
+
 A successful Save records a text summary in this browser's local storage
 (`w2w.texts.v1`) and displays it in the sidebar. Repeated saves update the same
 entry; cancelled drafts and failed saves do not add history. Summaries contain
-only the ID, token, title derived from content and timestamps, never the text
+only the ID, token, displayed title and timestamps, never the text
 body. They do not create server-side user collections or ownership. The editor
 label is derived from content; its language selection is a temporary view
 preference.

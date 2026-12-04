@@ -174,3 +174,28 @@ test("a stale creator's Cancel cannot delete text saved in another tab", async (
   await expect(textLink(page, text)).toContainText("Saved from another tab");
   await reader.close();
 });
+
+test("rename in the filename field keeps the text, URL and token", async ({ page, application, redis }, testInfo) => {
+  const text = await createText(page, application);
+  const content = "# Original heading\n\nThe body stays exactly the same.";
+  await setContent(page, content);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(textLink(page, text)).toContainText("Original heading");
+
+  const filename = page.getByRole("textbox", { name: "Text filename" });
+  await filename.fill("ECE WEB PRE");
+  await filename.press("Control+s");
+  await expect(textLink(page, text)).toContainText(`ECE WEB PRE #${text.token}`);
+  const stored = JSON.parse(await redis.get(`w2w:v2:share:text:${text.id}`));
+  expect(stored).toMatchObject({ id: text.id, token: text.token, title: "ECE WEB PRE", content });
+
+  await page.reload();
+  await editorReady(page);
+  await expect(filename).toHaveValue("ECE WEB PRE");
+  await expect(page.getByRole("textbox", { name: "Token", exact: true })).toHaveValue(text.token);
+  await expect(page).toHaveURL(application.baseURL + text.path);
+  expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe(content);
+  const screenshot = testInfo.outputPath("w2w-renamed-text.png");
+  await page.screenshot({ path: screenshot });
+  await testInfo.attach("renamed and reloaded", { path: screenshot, contentType: "image/png" });
+});

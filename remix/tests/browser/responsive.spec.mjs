@@ -350,10 +350,10 @@ test.describe("responsive layout", () => {
     const fixture = await fixtures(context, application, { title, token: "654321" });
     await page.goto(application.baseURL + fixture.textPath);
     await editorReady(page);
-    const titleInput = page.getByRole("textbox", { name: "Text title from content", exact: true });
+    const titleInput = page.getByRole("textbox", { name: "Text filename", exact: true });
     const tokenInput = page.getByRole("textbox", { name: "Token", exact: true });
     await expect(titleInput).toHaveValue(title);
-    await expect(titleInput).toHaveAttribute("readonly", "");
+    await expect(titleInput).toBeEditable();
     await expect(tokenInput).toHaveValue("654321");
     const controls = [
       ["title", titleInput], ["token", tokenInput],

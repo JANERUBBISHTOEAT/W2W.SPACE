@@ -82,3 +82,24 @@ test("new text drafts can be cancelled without deleting saved text", { timeout: 
     assert.equal(await cancelTextDraft('not-an-id'), false);
   `));
 });
+
+test("a custom text title survives reload and does not change the body or token", async (t) => {
+  const run = await storageCases(t);
+  await run(`
+    const body = '# Body title\\n\\nunchanged content';
+    const text = await createTextShare(body);
+    assert.equal(text.title, undefined);
+    const renamed = await editTextShare(text.id, body, '  ECE WEB PRE  ');
+    assert.equal(renamed.title, 'ECE WEB PRE');
+    assert.equal(renamed.id, text.id);
+    assert.equal(renamed.token, text.token);
+    assert.equal(renamed.content, body);
+    assert.equal((await getTextShare(text.id)).title, 'ECE WEB PRE');
+    assert.equal((await resolveToken(text.token)).share.title, 'ECE WEB PRE');
+    assert.equal((await accessTextShare(text.id)).title, 'ECE WEB PRE');
+    assert.equal((await editTextShare(text.id, body + '!')).title, 'ECE WEB PRE');
+    assert.equal((await editTextShare(text.id, body, '')).title, undefined);
+    await assert.rejects(async () => editTextShare(text.id, body, 'x'.repeat(81)), /Invalid text title/);
+    assert.equal((await getTextShare(text.id)).content, body);
+  `);
+});

@@ -14,6 +14,7 @@ import MonacoEditor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { toast } from "sonner";
 import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from "~/utils/text.server";
+import { getTextTitle } from "~/utils/text-title";
 import { ShareValidationError } from "~/utils/share.server";
 import { rememberText, type TextSummary } from "~/utils/texts.local";
 
@@ -41,11 +42,13 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
     if (intent === "save") {
       const content = form.get("content");
       if (typeof content !== "string") throw new ShareValidationError("Text content is required");
-      const text = await updateTextByTextId(params.textId, { content });
+      const title = form.get("title");
+      if (title !== null && typeof title !== "string") throw new ShareValidationError("Invalid text title");
+      const text = await updateTextByTextId(params.textId, { content, title: title ?? undefined });
       return data(text
         ? { success: true, message: "Saved successfully", text: {
           id: text.id, token: text.token, lastAccessedAt: text.lastAccessedAt,
-          title: text.content.split("\n").find((line) => line.trim())?.replace(/^#+\s*/, "").slice(0, 80) || "Untitled Text",
+          title: getTextTitle(text),
         } }
         : { success: false, message: "This text share has expired" }, { status: text ? 200 : 404 });
     }
@@ -77,11 +80,13 @@ export default function TextEditor() {
   );
   // Editor language is a temporary viewing preference, not saved document data.
   const [language, setLanguage] = useState("markdown");
-  const title = text.content.split("\n").find((line) => line.trim())?.replace(/^#+\s*/, "").slice(0, 80) || "Untitled Text";
+  const [editedTitle, setEditedTitle] = useState<string | null>(null);
+  const title = editedTitle ?? getTextTitle(text);
   const currentTextIdRef = useRef(text.id);
   useEffect(() => {
     if (text.id !== currentTextIdRef.current) {
       setContent(text.content);
+      setEditedTitle(null);
       setLanguage("markdown");
       currentTextIdRef.current = text.id;
     }
@@ -113,8 +118,9 @@ export default function TextEditor() {
     const formData = new FormData();
     formData.append("intent", "save");
     formData.append("content", editorRef.current?.getValue() ?? content);
+    if (editedTitle !== null) formData.append("title", editedTitle);
     submit(formData, { method: "post", action: `/texts/${text.id}` });
-  }, [busy, content, submit, text.id]);
+  }, [busy, content, editedTitle, submit, text.id]);
 
   const shownActionDataRef = useRef<typeof actionData>(undefined);
   useEffect(() => {
@@ -125,6 +131,7 @@ export default function TextEditor() {
     setIsCancelling(false);
     if (actionData.success) {
       if (actionData.text) {
+        setEditedTitle(null);
         try { rememberText(actionData.text); }
         catch { /* The history store displays a storage error; the server save succeeded. */ }
       }
@@ -164,17 +171,13 @@ export default function TextEditor() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "s") {
-        // Only prevent if focused on the page (not in input fields outside editor)
+        // Let the filename input and editor use the same save shortcut.
         const target = e.target;
-        const isTitleInput =
-          target instanceof HTMLInputElement &&
-          target.getAttribute("placeholder") === "Untitled Text";
         const isTokenInput =
           target instanceof HTMLElement &&
           target.getAttribute("aria-label") === "Token";
 
-        // Don't handle if typing in title/token inputs
-        if (!isTitleInput && !isTokenInput) {
+        if (!isTokenInput) {
           e.preventDefault();
           e.stopPropagation();
           handleSave();
@@ -230,8 +233,10 @@ export default function TextEditor() {
             <input
               type="text"
               value={title}
-              readOnly
-              aria-label="Text title from content"
+              onChange={(event) => setEditedTitle(event.target.value)}
+              disabled={busy}
+              maxLength={80}
+              aria-label="Text filename"
               placeholder="Untitled Text"
             />
             <input
