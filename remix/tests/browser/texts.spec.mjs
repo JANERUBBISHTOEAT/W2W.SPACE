@@ -149,7 +149,7 @@ test("a failed Save does not create a sidebar record", async ({ page, applicatio
     && response.request().postData()?.includes("save"));
   await page.getByRole("button", { name: "Save", exact: true }).click();
   expect((await response).status()).toBe(404);
-  await expect(page.getByText("This text share has expired and its contents are no longer available.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Content Expired", exact: true })).toBeVisible();
   expect(await history(page)).toEqual([]);
   await expect(textLink(page, text)).toHaveCount(0);
   expect(await redis.exists(`w2w:v2:share:text:${text.id}`)).toBe(0);
@@ -286,7 +286,8 @@ test("expired text stays in personal history until explicitly removed", async ({
   await textLink(page, text).click();
   await expect(page.getByRole("heading", { name: "Content Expired" })).toBeVisible();
   await expect(page.locator(".deleted-share-name")).toHaveText("Expiry fixture");
-  await expect(page.locator(".deleted-share").getByRole("status")).toContainText("This text share has expired");
+  await expect(page.locator(".deleted-share p")).toHaveCount(1);
+  await expect(page.locator(".deleted-share .fa-trash")).toBeVisible();
   await expect(page.locator(".monaco-editor")).toHaveCount(0);
   await expect(textLink(page, text)).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("w2w-expired-text-kept.png") });
@@ -345,7 +346,8 @@ test("the original Deleted page and expired file records share one view", async 
   const expired = page.locator(".deleted-share");
   await expect(expired.getByRole("heading", { name: "Content Expired" })).toBeVisible();
   await expect(expired.locator(".deleted-share-name")).toHaveText("Expired example.txt");
-  await expect(expired.getByRole("status")).toContainText("This file share has expired");
+  await expect(expired.locator("p")).toHaveCount(1);
+  await expect(expired.locator(".fa-trash")).toBeVisible();
   await expect(page.getByRole("button", { name: "Seed" })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("w2w-expired-file.png") });
   await expired.getByRole("button", { name: "Delete from my list" }).click();

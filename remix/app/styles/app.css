@@ -769,8 +769,9 @@ body:has(.transfer-status) #detail {
   text-align: center;
   color: #656b73;
 }
-.deleted-share > svg {
-  color: #91969d;
+.deleted-share > i {
+  font-size: 4rem;
+  color: #ccc;
 }
 .deleted-share > h1 {
   margin: 0;

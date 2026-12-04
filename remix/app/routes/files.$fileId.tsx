@@ -57,12 +57,9 @@ export default function File() {
   };
   if (personalFile?.status === "expired") return <DeletedShare
     itemName={personalFile.displayName}
-    message="This file share has expired. Your personal notes are kept in this browser."
     onRemove={() => removeFromList(personalFile)}
   />;
-  if (!personalFile && expired) return <DeletedShare
-    message="This file share has expired or could not be found."
-  />;
+  if (!personalFile && expired) return <DeletedShare />;
   if (!personalFile) return <p>{loading ? "Loading…" : error || "This file is not in this browser."}</p>;
   const file = { ...personalFile.share, ...personalFile, filename: personalFile.displayName };
   const token = file.token;
