@@ -80,8 +80,9 @@ class FakeClient extends EventEmitter {
     return this.nextTorrent;
   }
 
-  seed(file, callback) {
-    this.seedCalls.push(file);
+  seed(file, options, callback) {
+    assert.equal(typeof callback, "function", "WebTorrent seed requires a third-argument callback");
+    this.seedCalls.push({ file, options });
     if (!this.seedImplementation) throw new Error("Unexpected seed call");
     return this.seedImplementation(file, callback);
   }
@@ -216,7 +217,7 @@ test("synchronous seed failure immediately clears preparation and its timeout", 
   assert.equal(timers.size, 0);
 });
 
-test("a duplicate seed returning an incomplete download rejects without interrupting it", async () => {
+test("a duplicate seed returning an incomplete download rejects without interrupting it", { timeout: 5000 }, async () => {
   const { api, client, timers } = fixture();
   const downloading = await api.receiveFile(magnet);
   client.seedImplementation = (_file, callback) => {
@@ -233,7 +234,7 @@ test("a duplicate seed returning an incomplete download rejects without interrup
   assert.equal(timers.size, 0);
 });
 
-test("seed callbacks returning a different existing torrent register it only once", async () => {
+test("seed callbacks returning a different existing torrent register it only once", { timeout: 5000 }, async () => {
   const { api, client, timers } = fixture();
   const existing = new FakeTorrent();
   existing.done = true;
