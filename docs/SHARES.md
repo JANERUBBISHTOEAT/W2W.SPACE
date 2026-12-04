@@ -24,9 +24,8 @@ a short token from being received while the user is still typing a longer one.
 A personal File lives in browser local storage (`w2w.files.v1`): its local ID,
 `shareId`, display name, notes and favorite are private to that browser. A cached
 public Share and local seed/receive direction support display without creating
-ownership. Removing a File (and its local Undo) never changes the Share. Login
-is optional and does not sync, migrate or associate personal files with accounts.
-Clearing site storage removes that browser's personal records.
+ownership. Removing a File never changes its public Share. There is no login or cross-device sync.
+Clearing site storage removes this browser's personal records and backups.
 
 Before hashing finishes, a random local draft ID provides `/files/:id/edit`.
 There is no server draft or provisional token. Publishing a valid magnet binds
@@ -40,7 +39,7 @@ merge documents. Newly created empty texts additionally have `draft: true` until
 the first successful Save, which removes that flag atomically. Explicit Cancel
 deletes an unsaved draft and its matching token alias. Cancel cannot delete an
 already saved text, including one saved by another tab in the meantime. Existing
-texts without the flag are treated as saved. Delete on a saved text removes only this browser’s history entry. It leaves
+texts without the flag are treated as saved. Delete on a saved text removes this browser’s history and local backup. It leaves
 the shared document and token available to others.
 
 The text filename can be edited above the document and saved with the Save button or
@@ -50,14 +49,14 @@ line; clearing the custom title returns to that default. Save also persists any
 changed editor language, and opening the same link in another browser restores
 that language. Older shares default to Markdown.
 
-A successful Save records a text summary in this browser's local storage
+Saving or opening a published text records a summary in this browser's local storage
 (`w2w.texts.v1`) and displays it in the sidebar. Repeated saves update the same
 entry; cancelled drafts and failed saves do not add history. Summaries contain
 only the ID, token, displayed title and timestamps, never the text
 body. History checks annotate text IDs that Redis confirms no longer exist,
 and never renew their lifetime. Unavailable checks leave the history unchanged.
-An expired text stays visible and opens an expiry notice with a control to remove
-its personal entry. The history creates no server-side user collection or ownership.
+An expired item stays visible and opens the shared Content Expired screen. The
+history creates no server-side user collection or ownership.
 
 Both kinds expire after 30 days without effective access. Publishing, explicit
 receiving/viewing and saving text renew the Share and token together. Sidebar
@@ -74,6 +73,24 @@ Only the six-collision fallback scans Share records, in batches outside Lua to
 avoid blocking Redis for a full-database scan. The final Lua operation rechecks
 the requested Share, candidate availability, the victim's last access time and
 its alias before replacing anything. No new age field or Redis index is needed.
+
+## Browser copies and recovery
+
+IndexedDB stores the latest saved/opened text contents, title and editor format,
+and files that were seeded or fully received in this browser. The scope is that
+browser profile and site, not other browsers or devices. Text drafts and
+partial transfers do not count as recoverable copies. Browser storage limits,
+site data removal or private browsing can prevent retention; there is no
+synchronized backup. A historically expired item with no local bytes cannot be
+recovered.
+
+On an expired item, Delete from my list removes the history and IndexedDB
+copy. It does not remove files saved independently to the Downloads folder.
+Restore and share explicitly publishes a new text link, or seeds the saved
+file bytes from this browser and registers the file share again. The same file
+can retain its content-based URL, but the prior short token is not guaranteed.
+Other peers still need an online seed, and file bytes are not uploaded to the
+central server. An unsuccessful restore leaves the existing local copy in place.
 
 ## API examples
 
@@ -103,8 +120,8 @@ This version starts a new Redis namespace: `w2w:v2:share:file:*`,
 `w2w:v2:share:text:*`, and `w2w:v2:token:*`. Previous user histories and old token
 links are intentionally not migrated. No deployment-time flush or full-database
 scan is required. Existing `user:*`, `unifiedTokenMap`, and undo keys may remain
-in Redis, but the application neither reads nor updates them. Optional login
-challenge keys remain separate from Share data.
+in Redis, but the application neither reads nor updates them. Old login
+challenge keys are no longer used.
 
 If a complete database reset is desired, stop application writes, verify the
 Redis instance/database belongs exclusively to W2W, and reset that database with

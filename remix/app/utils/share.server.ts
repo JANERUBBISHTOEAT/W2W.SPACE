@@ -230,9 +230,19 @@ export async function publishShare(metadata: FileMetadata): Promise<FileShare> {
 /** Metadata inspection (sidebar refresh, preload) must never extend a share. */
 export function getShare(id: string) { return read<FileShare>("file", id, false); }
 export function accessShare(id: string) { return read<FileShare>("file", id, true); }
-export function createTextShare(content = "# Welcome to Text Editor\n\nStart typing...", options: { draft?: boolean } = {}) {
+export function createTextShare(content = "# Welcome to Text Editor\n\nStart typing...", options: { draft?: boolean; title?: string; language?: TextLanguage } = {}) {
   checkedString(content, "text content", TEXT_MAX_SIZE);
-  return publish<TextShare>("text", { id: randomUUID(), content, ...(options.draft ? { draft: true as const } : {}) });
+  const title = checkedTextTitle(options.title);
+  if (options.language !== undefined && !isTextLanguage(options.language)) throw new ShareValidationError("Invalid text format");
+  return publish<TextShare>("text", { id: randomUUID(), content,
+    ...(title ? { title } : {}), ...(options.language ? { language: options.language } : {}),
+    ...(options.draft ? { draft: true as const } : {}) });
+}
+function checkedTextTitle(title?: string) {
+  if (title === undefined) return;
+  title = checkedString(title, "text title").trim();
+  if (title.length > 80 || /[\r\n]/u.test(title)) throw new ShareValidationError("Invalid text title");
+  return title;
 }
 export async function missingTextShares(ids: string[]) {
   const checks = redis.pipeline();
@@ -247,10 +257,7 @@ export function getTextShare(id: string) { return read<TextShare>("text", id, fa
 export function accessTextShare(id: string) { return read<TextShare>("text", id, true); }
 export function editTextShare(id: string, content: string, title?: string, language?: TextLanguage) {
   checkedString(content, "text content", TEXT_MAX_SIZE);
-  if (title !== undefined) {
-    title = checkedString(title, "text title").trim();
-    if (title.length > 80 || /[\r\n]/u.test(title)) throw new ShareValidationError("Invalid text title");
-  }
+  title = checkedTextTitle(title);
   if (language !== undefined && !isTextLanguage(language)) throw new ShareValidationError("Invalid text format");
   return read<TextShare>("text", id, true, content, "", title, language);
 }

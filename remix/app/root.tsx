@@ -11,6 +11,7 @@ import {
   Scripts,
   ScrollRestoration,
   useLoaderData,
+  useMatches,
   useNavigation,
 } from "react-router";
 import { Toaster } from "sonner";
@@ -24,6 +25,7 @@ import { useEffect } from "react";
 import { getLocalFile, putLocalFile, useLocalFiles } from "~/utils/files.local";
 import type { PublicShare } from "~/utils/files.local";
 import { setTextAvailability, useLocalTexts } from "~/utils/texts.local";
+import { getTextTitle } from "~/utils/text-title";
 
 export const links: LinksFunction = () => [
   { rel: "stylesheet", href: appStyles },
@@ -110,6 +112,14 @@ export default function App() {
     ...texts.filter((text) => !query || `${text.title} ${text.token}`.toLowerCase().includes(query))
       .map((text) => ({ kind: "text" as const, record: text })),
   ].sort((a, b) => b.record.createdAt.localeCompare(a.record.createdAt));
+  const matches = useMatches();
+  const currentText = matches.find(match => match.id === "routes/texts.$textId");
+  const currentFile = matches.find(match => match.id === "routes/files.$fileId" || match.id === "routes/files.$fileId_.edit");
+  const serverText = (currentText?.data as { text?: Parameters<typeof getTextTitle>[0] | null } | undefined)?.text;
+  const textTitle = serverText ? getTextTitle(serverText) : texts.find(entry => entry.id === currentText?.params.textId)?.title;
+  const fileId = currentFile?.params.fileId?.toLowerCase();
+  const localFile = fileId ? files.find(entry => entry.id === fileId || entry.shareId === fileId) : undefined;
+  const title = (textTitle ?? localFile?.displayName?.trim()) || "W2W";
   const navigation = useNavigation();
   const searching =
     navigation.location &&
@@ -120,6 +130,7 @@ export default function App() {
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <title>{title}</title>
         <Meta />
         <Links />
       </head>

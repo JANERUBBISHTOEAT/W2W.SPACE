@@ -11,9 +11,10 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
 import { fileIconMap } from "~/utils/constants";
-import { putLocalFile, removeLocalFile, useLocalFile } from "~/utils/files.local";
-import type { LocalFile } from "~/utils/files.local";
+import { putLocalFile, rememberShare, removeLocalFile, useLocalFile, type PublicShare, type LocalFile } from "~/utils/files.local";
 import { prettyBytes } from "~/utils/functions";
+import { deleteBackup, getBackup, saveBackup, useBackupAvailability } from "~/utils/share-backups";
+import { seedFile } from "~/utils/webtorrent.client";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
   return data({ fileId: params.fileId || "" });
@@ -45,19 +46,61 @@ export default function File() {
 
   const { fileId } = useLoaderData<typeof loader>();
   const { file: personalFile, loading, error, expired } = useLocalFile(fileId);
-  const removeFromList = (entry: LocalFile) => {
-    try { removeLocalFile(entry.id); } catch { return; }
-    navigate("/");
-    toast.success("Removed from your list.", {
-      action: { label: "Undo", onClick: () => {
-        try { putLocalFile(entry); } catch { return; }
-        navigate(`/files/${entry.shareId || entry.id}`);
-      } },
-    });
+  const removeFromList = async (entry: LocalFile) => {
+    try {
+      const copy = entry.shareId ? await getBackup("file", entry.shareId) : undefined;
+      if (entry.shareId) await deleteBackup("file", entry.shareId);
+      removeLocalFile(entry.id);
+      navigate("/");
+      toast.success("Removed from your list.", {
+        action: { label: "Undo", onClick: async () => {
+          try {
+            if (entry.shareId && copy) await saveBackup("file", entry.shareId, copy);
+            putLocalFile(entry);
+            navigate(`/files/${entry.shareId || entry.id}`);
+          } catch { toast.error("Could not restore the browser record."); }
+        } },
+      });
+    } catch { toast.error("Could not remove this browser’s copy."); }
   };
+  const backupId = personalFile?.status === "expired" ? personalFile.shareId : undefined;
+  const availability = useBackupAvailability("file", backupId);
   if (personalFile?.status === "expired") return <DeletedShare
+    key={fileId}
     itemName={personalFile.displayName}
-    onRemove={() => removeFromList(personalFile)}
+    availability={availability}
+    onRemove={async () => {
+      if (backupId) await deleteBackup("file", backupId);
+      removeLocalFile(personalFile.id);
+      navigate("/");
+      toast.success("Removed from your list and this browser.");
+    }}
+    onRestore={backupId ? async () => {
+      const copy = await getBackup("file", backupId);
+      if (!copy?.entries.length) throw new Error("No local copy in this browser.");
+      const files = copy.entries.map(({name, path, blob}) => {
+        const file = new window.File([blob], name, { type: blob.type });
+        const prefix = `${copy.name}/`;
+        const relative = path?.startsWith(prefix) ? path.slice(prefix.length) : path;
+        if (relative && relative !== name) Object.defineProperty(file, "fullPath", { value: relative });
+        return file;
+      });
+      const torrent = await seedFile(files.length === 1 && !copy.entries[0].path?.includes("/") ? files[0] : files, copy.name);
+      const response = await fetch("/api/files", {
+        method: "POST", body: new URLSearchParams({
+          intent: "publish", magnet: torrent.magnetURI, filename: torrent.name,
+          filesize: String(torrent.length), filetype: files.length === 1 ? files[0].type : "",
+        }), signal: AbortSignal.timeout(30000),
+      });
+      if (!response.ok) throw new Error("Could not renew this share. Your copy was kept.");
+      const { share }: { share: PublicShare } = await response.json();
+      if (!share?.id) throw new Error("Could not renew this share. Your copy was kept.");
+      if (share.id !== backupId) await saveBackup("file", share.id, copy);
+      const restored = rememberShare(share, "seed", personalFile.id);
+      if (share.id !== backupId) await deleteBackup("file", backupId);
+      navigate(`/files/${restored.shareId || restored.id}`);
+      toast.success("File restored and seeding. Keep this tab open.");
+    } : undefined}
   />;
   if (!personalFile && expired) return <DeletedShare />;
   if (!personalFile) return <p>{loading ? "Loading…" : error || "This file is not in this browser."}</p>;

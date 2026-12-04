@@ -345,6 +345,7 @@ test("the original Deleted page and expired file records share one view", async 
   await expect(sidebarFile).toHaveAccessibleName(/expired/i);
   const expired = page.locator(".deleted-share");
   await expect(expired.getByRole("heading", { name: "Content Expired" })).toBeVisible();
+  await expect(page).toHaveTitle("Expired example.txt");
   await expect(expired.locator(".deleted-share-name")).toHaveText("Expired example.txt");
   await expect(expired.locator("p")).toHaveCount(1);
   await expect(expired.locator(".fa-trash")).toBeVisible();
@@ -353,10 +354,61 @@ test("the original Deleted page and expired file records share one view", async 
   await expired.getByRole("button", { name: "Delete from my list" }).click();
   await expect(page).toHaveURL(application.baseURL + "/");
   await expect(sidebarFile).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
 
   await page.goto(application.baseURL + path);
   await expect(expired.getByRole("heading", { name: "Content Expired" })).toBeVisible();
   await expect(expired.locator(".deleted-share-name")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Delete from my list" })).toHaveCount(0);
+});
+
+test("an expired saved text is restored in a new share after browser reload", async ({ page, application, redis }, testInfo) => {
+  const text = await createText(page, application);
+  await setContent(page, "const backup = 'local';");
+  await page.getByRole("textbox", { name: "Text filename" }).fill("A recoverable note");
+  await page.getByRole("combobox", { name: "Select programming language" }).click();
+  await page.getByRole("option", { name: "JavaScript", exact: true }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(textLink(page, text)).toContainText("A recoverable note");
+  await expect(page).toHaveTitle("A recoverable note");
+  const key = `w2w:v2:share:text:${text.id}`;
+  await redis.pexpire(key, 1);
+  await expect.poll(() => redis.exists(key)).toBe(0);
+  await page.reload();
+  const restore = page.getByRole("button", { name: "Restore and share" });
+  await expect(restore).toBeEnabled();
+  await expect(page).toHaveTitle("A recoverable note");
+  await page.screenshot({ path: testInfo.outputPath("w2w-expired-text-recovery.png") });
+  await page.route("**/api/new/text", route => route.fulfill({ status: 503 }));
+  await restore.click();
+  await expect(page.getByText("Could not republish this text. Your copy was kept.")).toBeVisible();
+  await expect(restore).toBeEnabled();
+  await page.unroute("**/api/new/text");
+  await restore.click();
+  await expect(page).not.toHaveURL(application.baseURL + text.path);
+  await editorReady(page);
+  const restored = (await history(page))[0];
+  expect(restored.id).not.toBe(text.id);
+  expect((await history(page))).toHaveLength(1);
+  expect(JSON.parse(await redis.get(`w2w:v2:share:text:${restored.id}`))).toMatchObject({
+    title: "A recoverable note", content: "const backup = 'local';", language: "javascript",
+  });
+  await redis.pexpire(`w2w:v2:share:text:${restored.id}`, 1);
+  await expect.poll(() => redis.exists(`w2w:v2:share:text:${restored.id}`)).toBe(0);
+  await page.reload();
+  await expect(restore).toBeEnabled();
+  await page.getByRole("button", { name: "Delete from my list" }).click();
+  await expect(page).toHaveURL(application.baseURL + "/");
+  expect(await history(page)).toEqual([]);
+  await expect(page).toHaveTitle("W2W");
+  const stored = await page.evaluate(async (id) => await new Promise((resolve, reject) => {
+    const db = indexedDB.open("w2w.share-backups.v1");
+    db.onerror = () => reject(db.error);
+    db.onsuccess = () => {
+      const r = db.result.transaction("copies").objectStore("copies").get(`text:${id}`);
+      r.onsuccess = () => { db.result.close(); resolve(r.result); };
+      r.onerror = () => reject(r.error);
+    };
+  }), restored.id);
+  expect(stored).toBeUndefined();
 });

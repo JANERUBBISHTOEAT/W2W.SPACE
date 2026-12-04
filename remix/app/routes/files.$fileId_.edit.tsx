@@ -1,3 +1,4 @@
+import { saveBackup } from "~/utils/share-backups";
 import {
   type LoaderFunctionArgs,
   data,
@@ -79,6 +80,9 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
           putLocalFile({ ...current, displayName: nameRef.current, notes: notesRef.current });
         }
         const localFile = rememberShare(result.share, "seed", savedFile.id);
+        try { await saveBackup("file", result.share.id, {
+          name: selectedFile.name, entries: [{ name: selectedFile.name, blob: selectedFile }],
+        }); } catch { toast.error("The file was shared, but this browser could not save a backup."); }
         if (mountedRef.current) navigate(`/files/${localFile.shareId || localFile.id}/?message=File+saved`);
       }
       return result.token;

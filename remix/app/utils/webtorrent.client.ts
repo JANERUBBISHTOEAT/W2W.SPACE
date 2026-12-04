@@ -2,11 +2,14 @@ import { toast } from "sonner";
 import { prettyBytes } from "./functions";
 import { createTransferState } from "./transfer-state";
 import { normalizeInfoHash } from "./infohash";
+import { getLocalFile } from "./files.local";
+import { saveBackup, type FileBackup } from "./share-backups";
 
 // @types/webtorrent describes the pre-v2 callback API. Keep the current browser
 // Promise-based file API explicit at this boundary instead of using `any`.
 export interface BrowserTorrentFile {
   readonly name: string;
+  readonly path?: string;
   readonly type?: string;
   blob(): Promise<Blob>;
 }
@@ -34,7 +37,7 @@ export interface BrowserTorrentClient {
   readonly torrents: BrowserTorrent[];
   get(magnet: string): Promise<BrowserTorrent | null>;
   add(magnet: string): BrowserTorrent;
-  seed(file: File, callback: (torrent: BrowserTorrent) => void): BrowserTorrent;
+  seed(file: File | File[], options: { name?: string }, callback: (torrent: BrowserTorrent) => void): BrowserTorrent;
   on(event: "error", listener: (error: Error | string) => void): this;
 }
 
@@ -80,7 +83,7 @@ function track(torrent: BrowserTorrent) {
   });
 }
 
-export async function seedFile(file: File): Promise<BrowserTorrent> {
+export async function seedFile(file: File | File[], name?: string): Promise<BrowserTorrent> {
   const finishPreparing = transfers.prepare();
   try {
     const client = await loadTorrentClient();
@@ -99,7 +102,7 @@ export async function seedFile(file: File): Promise<BrowserTorrent> {
         seeded?.destroy();
       }, 120000);
       try {
-        seeded = client.seed(file, (torrent) => {
+        seeded = client.seed(file, { name }, (torrent) => {
           if (settled) return;
           if (!torrent.done) {
             fail(new Error("This file is already downloading. It will seed when complete."));
@@ -121,6 +124,27 @@ export async function seedFile(file: File): Promise<BrowserTorrent> {
   }
 }
 
+const copying = new WeakMap<BrowserTorrent, Promise<void>>();
+const downloadBlobs = new WeakMap<BrowserTorrentFile, Blob>();
+export async function rememberTorrentBackup(torrent: BrowserTorrent) {
+  if (!torrent.done || !getLocalFile(torrent.infoHash) || !torrent.files.length) return;
+  let operation = copying.get(torrent);
+  if (!operation) {
+    operation = (async () => {
+      const entries: FileBackup["entries"] = [];
+      for (const file of torrent.files) entries.push({ name: file.name, path: file.path, blob: downloadBlobs.get(file) ?? await file.blob() });
+      if (getLocalFile(torrent.infoHash)) {
+        await saveBackup("file", torrent.infoHash, { name: torrent.name, entries });
+        torrent.files.forEach(file => downloadBlobs.delete(file));
+      }
+    })();
+    copying.set(torrent, operation);
+    void operation.catch(() => { copying.delete(torrent); });
+  }
+  try { await operation; }
+  catch { toast.error("The file downloaded, but this browser could not save a backup."); }
+}
+
 async function saveCompletedFiles(torrent: BrowserTorrent) {
   if (completed.has(torrent)) return;
   const pending = saving.get(torrent);
@@ -131,7 +155,9 @@ async function saveCompletedFiles(torrent: BrowserTorrent) {
     for (const file of torrent.files) {
       if (savedFiles.has(file)) continue;
       try {
-        const url = URL.createObjectURL(await file.blob());
+        const blob = await file.blob();
+        downloadBlobs.set(file, blob);
+        const url = URL.createObjectURL(blob);
         transfers.addFile(file.name, url);
         const link = document.createElement("a");
         link.href = url;
@@ -145,6 +171,7 @@ async function saveCompletedFiles(torrent: BrowserTorrent) {
     }
     if (!failed) {
       completed.add(torrent);
+      void rememberTorrentBackup(torrent);
       toast.success("Download finished! Your file is ready for use 🎉");
     }
   })().finally(() => saving.delete(torrent));

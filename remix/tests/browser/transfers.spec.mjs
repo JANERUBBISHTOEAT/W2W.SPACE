@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { test as base, expect } from "@playwright/test";
+import Redis from "ioredis";
 import TrackerServer from "bittorrent-tracker/server";
 import WebSocket from "ws";
 import { startApplication } from "../helpers.mjs";
@@ -146,6 +147,64 @@ test("a file can be selected again after publishing its token fails", async ({ b
   }
 });
 
+async function localFileCopy(page, id) {
+  return page.evaluate(async id => new Promise((resolve, reject) => {
+    const open = indexedDB.open("w2w.share-backups.v1");
+    open.onupgradeneeded = () => open.result.createObjectStore("copies");
+    open.onsuccess = () => {
+      const r = open.result.transaction("copies").objectStore("copies").get(`file:${id}`);
+      r.onsuccess = async () => {
+        open.result.close();
+        try { resolve(r.result ? await r.result.entries[0].blob.text() : null); }
+        catch (e) { reject(e); }
+      };
+      r.onerror = () => reject(r.error);
+    };
+    open.onerror = () => reject(open.error);
+  }), id);
+}
+
+test("a sent file can be reseeded after sharing expires and its local copy can be removed", async ({ browser, application }, testInfo) => {
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const redis = new Redis({ host: application.redis.host, port: application.redis.port });
+  try {
+    let page = await sender.context.newPage();
+    const contents = "Content for browser-only recovery";
+    await page.goto(application.baseURL + "/new");
+    await page.getByRole("button", { name: /New File/ }).click();
+    await page.locator("#fileInput").setInputFiles({ name: "local-copy.txt", mimeType: "text/plain", buffer: Buffer.from(contents) });
+    await expect(page).toHaveURL(/\/files\/[a-f0-9]{40}/);
+    const id = new URL(page.url()).pathname.split("/")[2];
+    await expect.poll(() => localFileCopy(page, id)).toBe(contents);
+    const key = `w2w:v2:share:file:${id}`;
+    await redis.pexpire(key, 1);
+    await expect.poll(() => redis.exists(key)).toBe(0);
+    await page.close();
+    page = await sender.context.newPage();
+    await page.goto(application.baseURL + "/files/" + id);
+    const restore = page.getByRole("button", { name: "Restore and share" });
+    await expect(restore).toBeEnabled();
+    await page.screenshot({ path: testInfo.outputPath("w2w-expired-file-recovery.png") });
+    await restore.click();
+    await expect(page.getByRole("button", { name: "Seed" })).toBeVisible();
+    expect(await redis.exists(key)).toBe(1);
+    expect(await localFileCopy(page, id)).toBe(contents);
+    await redis.pexpire(key, 1);
+    await expect.poll(() => redis.exists(key)).toBe(0);
+    const expired = await sender.context.newPage();
+    await expired.goto(application.baseURL + "/files/" + id);
+    await expect(expired.getByRole("button", { name: "Restore and share" })).toBeEnabled();
+    await expired.getByRole("button", { name: "Delete from my list" }).click();
+    await expect(expired).toHaveURL(application.baseURL + "/");
+    expect(await localFileCopy(expired, id)).toBeNull();
+  } finally {
+    await redis.quit();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
 test("a variable-length token starts a real download and transfers survive page navigation", async ({ browser, application }, testInfo) => {
   test.setTimeout(120000);
   const tracker = await startTracker();
@@ -236,6 +295,16 @@ test("a variable-length token starts a real download and transfers survive page 
     expect(await download.failure()).toBeNull();
     expect(await readFile(await download.path())).toEqual(bytes);
     await expect(receivePage.locator(".transfer-status")).toContainText("Seeding");
+    await expect.poll(() => receivePage.evaluate(async id => {
+      return await new Promise(resolve => {
+        const open = indexedDB.open("w2w.share-backups.v1");
+        open.onupgradeneeded = () => open.result.createObjectStore("copies");
+        open.onsuccess = () => {
+          const r = open.result.transaction("copies").objectStore("copies").get(`file:${id}`);
+          r.onsuccess = () => { open.result.close(); resolve(r.result?.entries[0].blob.size); };
+        };
+      });
+    }, share.share.id)).toBe(bytes.length);
     expect(requests).toHaveLength(1);
     // Finished downloads also seed; closing either participant interrupts work.
     await expectReloadConfirmation(seedPage);

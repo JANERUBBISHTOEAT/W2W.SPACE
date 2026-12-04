@@ -794,3 +794,10 @@ body:has(.transfer-status) #detail {
   color: #545b64;
   min-height: 44px;
 }
+
+.deleted-share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: .75rem;
+}

@@ -155,7 +155,9 @@ export function useLocalFile(id: string) {
     void fetch("/api/files", { method: "POST", body }).then(async (response) => {
       const result: { share?: PublicShare | null } = await response.json();
       if (cancelled) return;
-      if (response.ok && result.share) rememberShare(result.share, local?.direction, local?.id);
+      if (response.ok && result.share) {
+        if (!local || getLocalFile(local.id)) rememberShare(result.share, local?.direction, local?.id);
+      }
       else if (response.status === 404 || response.status === 410) {
         const current = local && getLocalFile(local.id);
         if (current) putLocalFile({ ...current, status: "expired" });

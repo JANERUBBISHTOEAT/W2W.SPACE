@@ -13,7 +13,7 @@ import { resolveToken } from "~/utils/share.server";
 import { createPastedFile, getLocalFile, rememberShare } from "~/utils/files.local";
 import { normalizeInfoHash } from "~/utils/infohash";
 import type { PublicShare } from "~/utils/files.local";
-import { receiveFile } from "~/utils/webtorrent.client";
+import { receiveFile, rememberTorrentBackup } from "~/utils/webtorrent.client";
 import { useTransfers } from "~/components/TransferStatus";
 import tokenInputStyles from "~/styles/token-input.css?url";
 
@@ -121,7 +121,10 @@ export default function Index() {
               if (!response.ok || !result.share) throw new Error(result.error || "Could not save this share");
               // Removing a known personal record while peers are unavailable
               // must not be undone by delayed torrent metadata.
-              if (!previousFile || getLocalFile(previousFile.id)) rememberShare(result.share, "receive");
+              if (!previousFile || getLocalFile(previousFile.id)) {
+                rememberShare(result.share, "receive");
+                void rememberTorrentBackup(torrent);
+              }
             }).catch(() => toast.error("The transfer continues, but its share could not be saved. Paste the magnet again to retry."));
         });
         return;

@@ -20,6 +20,7 @@ import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from
 import { getTextTitle } from "~/utils/text-title";
 import { ShareValidationError } from "~/utils/share.server";
 import { isTextLanguage, textLanguages, type TextLanguage } from "~/utils/text-language";
+import { deleteBackup, getBackup, saveBackup, useBackupAvailability } from "~/utils/share-backups";
 import { forgetText, rememberText, setTextAvailability, useLocalTexts, type TextSummary } from "~/utils/texts.local";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
@@ -74,15 +75,35 @@ export default function TextRoute() {
 function ExpiredText({ textId }: { textId: string }) {
   const navigate = useNavigate();
   const saved = useLocalTexts().find(({ id }) => id === textId);
+  const availability = useBackupAvailability("text", saved?.id);
   useEffect(() => {
     if (textId) try { setTextAvailability([textId], [textId]); } catch { /* The expiry page still works. */ }
   }, [textId]);
   return <DeletedShare
     itemName={saved?.title}
-    onRemove={saved ? () => {
-      try { forgetText(textId); } catch { return; }
+    key={textId}
+    availability={availability}
+    onRemove={saved ? async () => {
+      await deleteBackup("text", textId);
+      forgetText(textId);
       navigate("/");
-      toast.success("Removed from your list.");
+      toast.success("Removed from your list and this browser.");
+    } : undefined}
+    onRestore={saved ? async () => {
+      const copy = await getBackup("text", textId);
+      if (!copy) throw new Error("No local copy in this browser.");
+      const response = await fetch("/api/new/text", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ intent: "restore", ...copy }), signal: AbortSignal.timeout(30000),
+      });
+      if (!response.ok) throw new Error("Could not republish this text. Your copy was kept.");
+      const restored: TextSummary = await response.json();
+      await saveBackup("text", restored.id, copy);
+      rememberText(restored);
+      await deleteBackup("text", textId);
+      forgetText(textId);
+      navigate(`/texts/${restored.id}`);
+      toast.success("Text restored with a new share link.");
     } : undefined}
   />;
 }
@@ -109,6 +130,13 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
   const language = editedLanguage ?? text.language ?? "markdown";
   const [editedTitle, setEditedTitle] = useState<string | null>(null);
   const title = editedTitle ?? getTextTitle(text);
+  useEffect(() => {
+    if (text.draft) return;
+    try { rememberText({ id: text.id, title: getTextTitle(text), token: text.token, lastAccessedAt: text.lastAccessedAt }); }
+    catch { return; }
+    void saveBackup("text", text.id, { content: text.content, title: text.title, language: text.language })
+      .catch(() => toast.error("Could not back up this text in this browser."));
+  }, [text]);
   useEffect(() => {
     // Loaders can run for revalidation and prefetch. Only a mounted document
     // counts as a reader; background loader requests never extend its TTL.
@@ -215,11 +243,11 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
     };
   }, [handleSave]);
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (busy) return;
     if (!text.draft) {
-      try { forgetText(text.id); }
-      catch { return; }
+      try { await deleteBackup("text", text.id); forgetText(text.id); }
+      catch { toast.error("Could not remove this browser’s copy."); return; }
       toast.success("Removed from your list. The share link still works.");
       navigate("/");
       return;
