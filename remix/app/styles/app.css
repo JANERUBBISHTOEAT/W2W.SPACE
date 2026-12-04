@@ -541,6 +541,10 @@ body:not(:has(.transfer-status)) #detail:has(#index-page) {
 #fileList {
   margin: 10px;
 }
+#index-page > .footer {
+  /* Anchor the links in the available space without a login spacer. */
+  margin-top: auto;
+}
 .footer {
   display: flex;
   flex-direction: row;
@@ -737,7 +741,7 @@ body:not(:has(.transfer-status)) #detail:has(#index-page) {
   /* Navigation already carries the logo; keep short screens for page controls. */
   #index-page::before { display: none; }
   #index-page .token-input-area { padding-top: 1.5rem; }
-  /* Reserve an unobscured scroll area even when login content grows. */
+  /* Reserve an unobscured scroll area even when transfer content grows. */
   body:has(.transfer-status) #detail:has(#index-page) {
     margin-bottom: calc(80px + env(safe-area-inset-bottom, 0px));
     padding-bottom: 16px;
