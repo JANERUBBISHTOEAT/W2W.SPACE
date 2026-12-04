@@ -54,10 +54,10 @@ A successful Save records a text summary in this browser's local storage
 (`w2w.texts.v1`) and displays it in the sidebar. Repeated saves update the same
 entry; cancelled drafts and failed saves do not add history. Summaries contain
 only the ID, token, displayed title and timestamps, never the text
-body. History checks remove only text IDs that Redis confirms no longer exist,
-and never renew their lifetime. Unavailable checks leave the history unchanged. They do not create server-side user collections or ownership. The editor
-label is derived from content; its language selection is a temporary view
-preference.
+body. History checks annotate text IDs that Redis confirms no longer exist,
+and never renew their lifetime. Unavailable checks leave the history unchanged.
+An expired text stays visible and opens an expiry notice with a control to remove
+its personal entry. The history creates no server-side user collection or ownership.
 
 Both kinds expire after 30 days without effective access. Publishing, explicit
 receiving/viewing and saving text renew the Share and token together. Sidebar

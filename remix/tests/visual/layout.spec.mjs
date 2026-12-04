@@ -399,7 +399,7 @@ for (const viewport of [{ name: "desktop", width: 1440, height: 1000 }, { name: 
           await assertResponsiveLayout(before, after, scenario, viewport, testInfo);
           return;
         }
-        const regions = scenario === "home" && mode === "ui" ? ["#sidebar", ".google-login-container", ".footer"] : [null];
+        const regions = scenario === "home" && mode === "ui" ? ["#sidebar", ".footer"] : [null];
         const masks = [];
         if (scenario === "home" && mode === "ui") {
           const previousBox = await before.page.locator("#tokenInput").boundingBox();

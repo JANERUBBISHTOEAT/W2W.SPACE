@@ -1,13 +1,9 @@
-import { GoogleOAuthProvider } from "@react-oauth/google";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import type { CredentialResponse } from "@react-oauth/google";
 import {
   type ActionFunctionArgs,
-  type LoaderFunctionArgs,
   type LinksFunction,
   data,
   useFetcher,
-  useLoaderData,
   useLocation,
   useNavigate,
 } from "react-router";
@@ -17,17 +13,6 @@ import { resolveToken } from "~/utils/share.server";
 import { createPastedFile, getLocalFile, rememberShare } from "~/utils/files.local";
 import { normalizeInfoHash } from "~/utils/infohash";
 import type { PublicShare } from "~/utils/files.local";
-import { verifyGoogleCredential } from "~/utils/google-auth.server";
-import { consumeGoogleLoginChallenge, isGoogleLoginNonce } from "~/utils/google-login-challenge.server";
-import { isSameSiteRequest } from "~/utils/request-origin.server";
-import GoogleLoginWithNonce from "~/components/GoogleLoginWithNonce";
-import type { SessionIdentity } from "~/utils/session.server";
-import {
-  commitSession,
-  destroySession,
-  getSession,
-  getUserSession,
-} from "~/utils/session.server";
 import { receiveFile } from "~/utils/webtorrent.client";
 import { useTransfers } from "~/components/TransferStatus";
 import tokenInputStyles from "~/styles/token-input.css?url";
@@ -35,9 +20,8 @@ import tokenInputStyles from "~/styles/token-input.css?url";
 export const links: LinksFunction = () => [{ rel: "stylesheet", href: tokenInputStyles }];
 
 interface HomeActionData {
-  user?: SessionIdentity | null;
   error?: string;
-  intent?: "acquireMagnet" | "acquireToken" | "OAuthCallback";
+  intent?: "acquireMagnet" | "acquireToken";
   type?: "text" | "file" | null;
   textId?: string;
   fileId?: string;
@@ -47,57 +31,9 @@ interface HomeActionData {
   magnet?: string | null;
 }
 
-export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const user = await getUserSession(request);
-  return data({ googleClientId: process.env.GOOGLE_CLIENT_ID || "", user: user ?? null });
-};
-
 export const action = async ({ request }: ActionFunctionArgs) => {
   const formData = await request.formData();
   const intent = formData.get("intent");
-
-  if (intent === "OAuthCallback") {
-    const failure = (error: string, status: number) => data({ error, intent: "OAuthCallback" as const }, { status });
-    if (!isSameSiteRequest(request)) {
-      return failure("Login must originate from this site", 403);
-    }
-    const audience = process.env.GOOGLE_CLIENT_ID;
-    if (!audience) {
-      return failure("Google login is not configured", 503);
-    }
-    const credential = formData.get("credential");
-    if (typeof credential !== "string" || !credential) {
-      return failure("Google credential is required", 400);
-    }
-    const nonce = formData.get("nonce");
-    if (!isGoogleLoginNonce(nonce)) return failure("Please restart Google login", 401);
-
-    let identity: SessionIdentity;
-    try {
-      identity = await verifyGoogleCredential(credential, audience, nonce);
-    } catch {
-      return failure("Google login could not be verified", 401);
-    }
-    try {
-      if (!await consumeGoogleLoginChallenge(request, nonce)) {
-        return failure("Google login expired or was already used. Please try again.", 401);
-      }
-    } catch {
-      // A timed-out consume might already have executed. Never restore a nonce
-      // or merge history on an uncertain outcome; start a fresh challenge.
-      return failure("Google login is temporarily unavailable. Please try again.", 503);
-    }
-
-    const session = await getSession(request);
-    session.unset("visitor");
-    session.set("user", identity);
-    return data({ user: identity }, { headers: { "Set-Cookie": await commitSession(session) } });
-  }
-
-  if (intent === "Logout") {
-    const session = await getSession(request);
-    return data({ user: null }, { headers: { "Set-Cookie": await destroySession(session) } });
-  }
 
   if (intent === "acquireMagnet") {
     const token = formData.get("token");
@@ -118,10 +54,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 };
 
 export default function Index() {
-  const { googleClientId, user: initialUser } = useLoaderData<typeof loader>();
   const location = useLocation();
   const navigate = useNavigate();
-  const { submit, data } = useFetcher<HomeActionData>();
+  const { data } = useFetcher<HomeActionData>();
   const [lookupPending, setLookupPending] = useState(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -138,8 +73,6 @@ export default function Index() {
   const restoreFetcher = useFetcher<{ success?: boolean; url?: string; error?: string }>();
   const { submit: restore, state: restoreState, data: restoreData } = restoreFetcher;
   const restoreHandledRef = useRef(false);
-  const [user, setUser] = useState<SessionIdentity | null>(initialUser);
-  const [googleLoginRetry, setGoogleLoginRetry] = useState(0);
   const handledDataRef = useRef<HomeActionData>();
   const shownMessageKeyRef = useRef<string>();
   const handledTokenRef = useRef<string>();
@@ -319,24 +252,10 @@ export default function Index() {
     if (data.error) {
       handledDataRef.current = data;
       toast.error(data.error);
-      if (data.intent === "OAuthCallback") setGoogleLoginRetry((version) => version + 1);
-      return;
-    }
-    if ("user" in data) {
-      handledDataRef.current = data;
-      setUser(data.user ?? null);
       return;
     }
   }, [data]);
 
-
-  const handleLogin = (response: CredentialResponse, nonce: string) => {
-    if (!response.credential) {
-      toast.error("Google did not return a login credential.");
-      return;
-    }
-    submit({ intent: "OAuthCallback", credential: response.credential, nonce }, { method: "POST", action: "." });
-  };
 
   return (
     <div id="index-page">
@@ -394,21 +313,6 @@ export default function Index() {
       </div>
       <div id="fileList">
         {transfers.files.map((file) => <div key={file.url}><a href={file.url} download={file.name}>Download file{file.name}</a></div>)}
-      </div>
-      <div className="google-login-container">
-        {user ? (
-          <div>
-            <p>You are logged in as {user.name || "visitor"}</p>
-            <button onClick={() => submit({ intent: "Logout" }, { method: "POST", action: "." })}>Logout</button>
-          </div>
-        ) : googleClientId ? (
-          <GoogleOAuthProvider clientId={googleClientId}>
-            <div className="login-button">
-              <p>log in with your Google account:</p>
-              <GoogleLoginWithNonce onSuccess={handleLogin} retryVersion={googleLoginRetry} />
-            </div>
-          </GoogleOAuthProvider>
-        ) : null}
       </div>
       <div className="footer">
         <a className="visitor-badge" href="https://visitorbadge.io/status?path=https%3A%2F%2Fw2w.space%2F">

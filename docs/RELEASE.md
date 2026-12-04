@@ -89,9 +89,8 @@ require `DEPLOY_SERVER`.
   changed: existing Remix 2 tabs must reload once after rollout. Do not keep old
   and new application instances serving incompatible browser data protocols
   interchangeably. No Redis schema migration is needed.
-- `GOOGLE_CLIENT_ID` is optional for anonymous use. If OAuth is enabled, verify
-  the production origin/client ID separately. Changing the session secret
-  invalidates existing cookies; assess and communicate that before deployment.
+- Sharing is anonymous. The site no longer offers Google sign-in or reads
+  legacy login cookies.
 - Use the existing Redis image and volume. Do not combine application deployment
   with Redis/proxy upgrades, volume replacement, data migration or image pruning.
 - The normal release swaps only `remix`, so a brief application restart is

@@ -515,20 +515,6 @@ test.describe("responsive layout", () => {
       await context.addInitScript(() => {
         localStorage.setItem("w2w.sidebar.v1", JSON.stringify({ width: 288, collapsed: false }));
       });
-      // Keep the real login component and challenge route, supplying only the
-      // external provider's button so layout includes its actual 40px height.
-      await context.route("https://accounts.google.com/gsi/client*", route => route.fulfill({
-        contentType: "application/javascript",
-        body: `window.google = { accounts: { id: {
-          initialize() {}, cancel() {}, disableAutoSelect() {},
-          renderButton(container) {
-            const button = document.createElement("button");
-            button.type = "button"; button.textContent = "Sign in with Google";
-            button.style.height = "40px"; button.style.width = "240px";
-            container.replaceChildren(button);
-          }
-        } } };`,
-      }));
       const viewports = [
         { name: "desktop", width: 1440, height: 1000 },
         { name: "tablet", width: 1024, height: 768 },
@@ -538,38 +524,29 @@ test.describe("responsive layout", () => {
         { name: "portrait", width: 390, height: 844 },
         { name: "short-landscape", width: 844, height: 390 },
       ];
-      for (const signedIn of [true, false]) {
-        const cookie = application.legacySessionCookie(signedIn
-          ? { user: { sub: "scroll-layout-user", name: "Layout Fixture" } }
-          : { visitor: { sub: "scroll-layout-visitor" } });
-        await context.addCookies([{
-          name: "session", value: cookie.slice("session=".length),
-          url: application.baseURL, httpOnly: true, sameSite: "Lax",
-        }]);
-        for (const viewport of viewports) {
-          await test.step(`${signedIn ? "signed in" : "Google login"}, ${viewport.name}`, async () => {
-            await page.setViewportSize({ width: viewport.width, height: viewport.height });
-            await page.goto(application.baseURL + "/");
-            await expect(page.getByRole("button", { name: signedIn ? "Logout" : "Sign in with Google", exact: true })).toBeVisible();
-            await page.evaluate(() => document.fonts.ready);
-            const collapsedStates = phoneViewport(viewport) ? [null] : [false, true];
-            for (const collapsed of collapsedStates) {
-              if (collapsed !== null) {
-                const sidebar = page.locator("#sidebar");
-                if (await sidebar.getAttribute("data-collapsed") !== String(collapsed)) await page.locator("#sidebar-toggle").click();
-                await expect(sidebar).toHaveAttribute("data-collapsed", String(collapsed));
-              }
-              await noHorizontalOverflow(page);
-              await noOuterVerticalScroll(page);
-              await insideViewport(page, page.getByRole("textbox", { name: "Share token", exact: true }));
-              for (const link of await page.locator(".footer a:visible").all()) await insideViewport(page, link);
-              await compactHomeFooter(page);
-              if ((signedIn && !collapsed) || (!signedIn && viewport.name === "short-landscape")) {
-                await capture(page, testInfo, `${browserName}-home-fitting-${signedIn ? "signed-in" : "login"}-${viewport.name}`);
-              }
+      for (const viewport of viewports) {
+        await test.step(`anonymous, ${viewport.name}`, async () => {
+          await page.setViewportSize({ width: viewport.width, height: viewport.height });
+          await page.goto(application.baseURL + "/");
+          await expect(page.getByRole("button", { name: /sign in|log in|logout/i })).toHaveCount(0);
+          await page.evaluate(() => document.fonts.ready);
+          const collapsedStates = phoneViewport(viewport) ? [null] : [false, true];
+          for (const collapsed of collapsedStates) {
+            if (collapsed !== null) {
+              const sidebar = page.locator("#sidebar");
+              if (await sidebar.getAttribute("data-collapsed") !== String(collapsed)) await page.locator("#sidebar-toggle").click();
+              await expect(sidebar).toHaveAttribute("data-collapsed", String(collapsed));
             }
-          });
-        }
+            await noHorizontalOverflow(page);
+            await noOuterVerticalScroll(page);
+            await insideViewport(page, page.getByRole("textbox", { name: "Share token", exact: true }));
+            for (const link of await page.locator(".footer a:visible").all()) await insideViewport(page, link);
+            await compactHomeFooter(page);
+            if (!collapsed) {
+              await capture(page, testInfo, `${browserName}-home-fitting-anonymous-${viewport.name}`);
+            }
+          }
+        });
       }
 
       if (browserName === "chromium") {

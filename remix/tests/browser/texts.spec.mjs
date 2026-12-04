@@ -149,7 +149,7 @@ test("a failed Save does not create a sidebar record", async ({ page, applicatio
     && response.request().postData()?.includes("save"));
   await page.getByRole("button", { name: "Save", exact: true }).click();
   expect((await response).status()).toBe(404);
-  await expect(page.getByText("This text share has expired", { exact: true })).toBeVisible();
+  await expect(page.getByText("This text share has expired and its contents are no longer available.", { exact: true })).toBeVisible();
   expect(await history(page)).toEqual([]);
   await expect(textLink(page, text)).toHaveCount(0);
   expect(await redis.exists(`w2w:v2:share:text:${text.id}`)).toBe(0);
@@ -205,7 +205,15 @@ test("the saved editor format travels with the share and Delete only removes per
   await setContent(page, "const count: number = 42;");
   await page.getByRole("textbox", { name: "Text filename" }).fill("Demo TypeScript");
   const format = page.getByRole("combobox", { name: "Select programming language" });
-  await format.selectOption("typescript");
+  await format.press("Space");
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await expect(page.getByRole("option", { name: "Markdown", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("option", { name: "JavaScript", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("option", { name: "TypeScript", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(format).toHaveText("TypeScript");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(textLink(page, text)).toContainText("Demo TypeScript");
 
@@ -215,7 +223,7 @@ test("the saved editor format travels with the share and Delete only removes per
     const reader = await other.newPage();
     await reader.goto(application.baseURL + text.path);
     await editorReady(reader);
-    await expect(reader.getByRole("combobox", { name: "Select programming language" })).toHaveValue("typescript");
+    await expect(reader.getByRole("combobox", { name: "Select programming language" })).toHaveText("TypeScript");
     expect(await reader.evaluate(() => globalThis.monaco.editor.getEditors()[0].getModel().getLanguageId())).toBe("typescript");
     const stored = JSON.parse(await redis.get(`w2w:v2:share:text:${text.id}`));
     await expect(page.getByText("Saved successfully", { exact: true })).toBeHidden({ timeout: 8000 });
@@ -228,12 +236,12 @@ test("the saved editor format travels with the share and Delete only removes per
     expect(await redis.exists(`w2w:v2:token:${text.token}`)).toBe(1);
     await reader.reload();
     await editorReady(reader);
-    await expect(reader.getByRole("combobox", { name: "Select programming language" })).toHaveValue("typescript");
+    await expect(reader.getByRole("combobox", { name: "Select programming language" })).toHaveText("TypeScript");
     expect(await reader.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe("const count: number = 42;");
   } finally { await other.close(); }
 });
 
-test("only a confirmed expired text is removed from personal history", async ({ page, application, redis }) => {
+test("expired text stays in personal history until explicitly removed", async ({ page, application, redis }, testInfo) => {
   const text = await createText(page, application);
   await setContent(page, "# Expiry fixture");
   await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -257,6 +265,36 @@ test("only a confirmed expired text is removed from personal history", async ({ 
   await expect(textLink(page, text)).toBeVisible();
   await page.unroute(checkUrl);
   await page.reload();
+  await expect(textLink(page, text)).toHaveAccessibleName(/expired/i);
+  expect((await history(page))[0].status).toBe("expired");
+  await textLink(page, text).click();
+  await expect(page.getByRole("status")).toContainText("This text share has expired");
+  await expect(page.locator(".monaco-editor")).toHaveCount(0);
+  await expect(textLink(page, text)).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("w2w-expired-text-kept.png") });
+  await page.getByRole("button", { name: "Delete from my list" }).click();
+  await expect(page).toHaveURL(application.baseURL + "/");
   await expect(textLink(page, text)).toHaveCount(0);
   expect(await history(page)).toEqual([]);
+});
+
+test.describe("text format on touch screens", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test("shows a styled menu with touch-size options and no native picker", async ({ page, application }, testInfo) => {
+    await createText(page, application);
+    const format = page.getByRole("combobox", { name: "Select programming language" });
+    expect(await format.evaluate(element => element.tagName)).toBe("BUTTON");
+    await format.tap();
+    const menu = page.getByRole("listbox");
+    await expect(menu).toBeVisible();
+    const bounds = await menu.boundingBox();
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+    const option = page.getByRole("option", { name: "JavaScript", exact: true });
+    expect((await option.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    await page.screenshot({ path: testInfo.outputPath("w2w-format-menu-mobile.png") });
+    await option.tap();
+    await expect(format).toHaveText("JavaScript");
+  });
 });

@@ -10,6 +10,7 @@ export interface TextSummary {
 
 export interface LocalText extends TextSummary {
   createdAt: string;
+  status?: "expired";
 }
 
 export const LOCAL_TEXTS_KEY = "w2w.texts.v1";
@@ -34,7 +35,8 @@ export function listLocalTexts(): LocalText[] {
         || typeof record.title !== "string" || typeof record.lastAccessedAt !== "string"
         || typeof record.createdAt !== "string" || seen.has(record.id)) return [];
       seen.add(record.id);
-      return [{ ...summary(record as LocalText), createdAt: record.createdAt }];
+      return [{ ...summary(record as LocalText), createdAt: record.createdAt,
+        ...(record.status === "expired" ? { status: "expired" as const } : {}) }];
     });
   } catch {
     return [];
@@ -66,20 +68,31 @@ export function rememberText(text: TextSummary): LocalText {
 }
 
 export function forgetText(id: string): void {
-  forgetTexts([id]);
-}
-
-export function forgetTexts(ids: readonly string[], quiet = false): void {
-  const removed = new Set(ids);
   const texts = listLocalTexts();
-  const remaining = texts.filter((text) => !removed.has(text.id));
+  const remaining = texts.filter((text) => text.id !== id);
   if (remaining.length === texts.length) return;
   try { localStorage.setItem(LOCAL_TEXTS_KEY, JSON.stringify(remaining)); }
   catch {
     const message = "This browser could not remove the text from your list.";
-    if (!quiet) toast.error(message);
+    toast.error(message);
     throw new Error(message);
   }
+  window.dispatchEvent(new Event(changeEvent));
+}
+
+export function setTextAvailability(checked: readonly string[], missing: readonly string[]): void {
+  const checkedIds = new Set(checked);
+  const missingIds = new Set(missing);
+  let changed = false;
+  const texts = listLocalTexts().map((text) => {
+    if (!checkedIds.has(text.id)) return text;
+    const status = missingIds.has(text.id) ? "expired" as const : undefined;
+    if (text.status === status) return text;
+    changed = true;
+    return { ...text, status };
+  });
+  if (!changed) return;
+  localStorage.setItem(LOCAL_TEXTS_KEY, JSON.stringify(texts));
   window.dispatchEvent(new Event(changeEvent));
 }
 

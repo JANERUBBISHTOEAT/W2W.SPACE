@@ -32,8 +32,7 @@ async function visitor(baseURL) {
   const request = createClient(baseURL);
   const response = await request("/");
   assert.equal(response.status, 200);
-  assert.match(response.headers.get("set-cookie") ?? "", /HttpOnly/i);
-  assert.match(response.headers.get("set-cookie") ?? "", /Secure/i);
+  assert.equal(response.headers.get("set-cookie"), null);
   assert.match(await response.text(), /id="sidebar"/);
   return request;
 }
@@ -79,7 +78,7 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
   });
 
 
-  await t.test("sharing requires no session while optional login retains signed cookies", async () => {
+  await t.test("anonymous sharing does not issue an account session", async () => {
     const request = createClient(app.baseURL);
     const text = await createText(request);
     assert.equal((await readText(request, text.data)).id, text.id);
@@ -89,7 +88,7 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal(share.id, "1".repeat(40));
     const cookie = app.legacySessionCookie({ visitor: { sub: "legacy-remix2-visitor" } });
     assert.equal((await createClient(app.baseURL, cookie)("/")).headers.get("set-cookie"), null);
-    assert.match((await createClient(app.baseURL, cookie + "tampered")("/")).headers.get("set-cookie") ?? "", /HttpOnly/);
+    assert.equal((await createClient(app.baseURL, cookie + "tampered")("/")).headers.get("set-cookie"), null);
     await visitor(app.baseURL);
     assert.deepEqual(await redis.keys("user:*"), []);
   });
@@ -304,37 +303,15 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal((await request(text.path, { intent: "save" })).status, 400);
   });
 
-  await t.test("an unsigned Google credential cannot establish a signed-in session", async () => {
+  await t.test("Google sign-in UI, challenge and callback are not exposed", async () => {
     const request = await visitor(app.baseURL);
-    const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-    const credential = `${encode({ alg: "none", typ: "JWT" })}.${encode({
-      sub: "forged-user", aud: "w2w-integration-test.apps.googleusercontent.com",
-      iss: "https://accounts.google.com", exp: Math.floor(Date.now() / 1000) + 3600,
-    })}.unsigned`;
-    const response = await request("/?index", { intent: "OAuthCallback", credential }, { Origin: app.baseURL });
-    assert.equal(response.status, 401);
-    assert.equal(response.headers.get("set-cookie"), null);
-    const state = await request(dataPath("/", "routes/_index"));
-    assert.equal(state.status, 200);
-    assert.equal((await decodeData(state, "routes/_index")).user, null);
-  });
-
-  await t.test("Google login rejects missing, opaque and cross-origin requests", async () => {
-    const request = await visitor(app.baseURL);
-    const form = { intent: "OAuthCallback", credential: "not-a-jwt" };
-    for (const [headers, expectedStatus] of [
-      [{}, 403],
-      [{ Origin: "null" }, 400],
-      [{ Origin: "https://attacker.invalid" }, 400],
-      [{ Origin: app.baseURL.replace("http:", "https:") }, 400],
-      [{ Origin: app.baseURL, "Sec-Fetch-Site": "cross-site" }, 403],
-    ]) {
-      // RR7 rejects mismatched/opaque origins with 400 before running the action.
-      // Missing Origin and contradictory Fetch Metadata reach our stricter gate.
-      const response = await request(dataPath("/", "routes/_index") + "&index", form, headers);
-      assert.equal(response.status, expectedStatus, JSON.stringify(headers));
-      assert.equal(response.headers.get("set-cookie"), null);
-    }
+    const html = await (await request("/")).text();
+    assert.doesNotMatch(html, /google-login-container|Sign in with Google|accounts\.google\.com/u);
+    const endpoint = await request("/api/auth/google/challenge", {}, { Origin: app.baseURL });
+    assert([404, 405].includes(endpoint.status));
+    const callback = await request("/?index", { intent: "OAuthCallback", credential: "disabled" }, { Origin: app.baseURL });
+    assert.equal(callback.status, 400);
+    assert.equal(callback.headers.get("set-cookie"), null);
   });
 
   await t.test("HTTPS proxy forwarding is accepted only from configured immediate peers", async (t) => {
@@ -346,11 +323,11 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
       "X-Forwarded-Port": "8443",
       Forwarded: 'for=192.0.2.10;proto=https;host="w2w-test.invalid:8443"',
     };
-    const loginPath = dataPath("/", "routes/_index") + "&index";
-    const invalidLogin = { intent: "OAuthCallback", credential: "not-a-jwt" };
+    const open = { intent: "acquireMagnet", token: "000000" };
 
     const untrustedClient = await visitor(app.baseURL);
-    let response = await untrustedClient(loginPath, invalidLogin, forwarded);
+    const untrustedText = await createText(untrustedClient);
+    let response = await untrustedClient(untrustedText.data, { intent: "save", content: "must not save" }, forwarded);
     assert.equal(response.status, 400, "untrusted forwarding headers must not make a foreign Origin valid");
 
     const proxied = await startApplication({ trustedProxyCIDRs: "127.0.0.1/32,::1/128" });
@@ -364,22 +341,20 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal((await decodeData(response)).success, true);
     assert.equal((await readText(client, text.data)).content, "Saved behind the trusted proxy");
 
-    response = await client(loginPath, invalidLogin, forwarded);
-    assert.equal(response.status, 401, "matching HTTPS origin must reach credential validation");
-    assert.equal(response.headers.get("set-cookie"), null);
-    response = await client(loginPath, invalidLogin, { ...forwarded, Origin: "https://attacker.invalid" });
+    response = await client(text.data, { intent: "save", content: "must not save" }, { ...forwarded, Origin: "https://attacker.invalid" });
     assert.equal(response.status, 400, "a trusted proxy must not allow a foreign browser origin");
     assert.equal((await client(text.path, { intent: "delete" })).status, 400);
 
     const unrelatedProxy = await startApplication({ trustedProxyCIDRs: "192.0.2.1/32" });
     t.after(unrelatedProxy.stop);
     const directClient = await visitor(unrelatedProxy.baseURL);
-    response = await directClient(loginPath, invalidLogin, {
+    response = await directClient("/api/new/token", open, {
       ...forwarded,
       Origin: unrelatedProxy.baseURL,
     });
-    assert.equal(response.status, 401, "untrusted headers must not change the port or scheme of a direct same-origin request");
-    response = await directClient(loginPath, invalidLogin, forwarded);
+    assert.equal(response.status, 200, "untrusted headers must not change the port or scheme of a direct same-origin request");
+    const directText = await createText(directClient);
+    response = await directClient(directText.data, { intent: "save", content: "must not save" }, forwarded);
     assert.equal(response.status, 400, "enabling trust for another peer must not trust the local caller");
   });
 });

@@ -15,7 +15,7 @@ In another terminal in `remix/`:
 NODE_ENV=development REDIS_HOST=127.0.0.1 REDIS_PORT=6379 npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-The Windows Redis configuration in `app/` uses a different port; use the explicit local settings above. Anonymous development requires no Google credentials. Development generates a per-process session secret if `SESSION_SECRET` is absent, so cookies reset when the server restarts.
+The Windows Redis configuration in `app/` uses a different port; use the explicit local settings above. W2W runs without sign-in or Google credentials.
 
 ## Validation
 
@@ -43,7 +43,7 @@ It still uses real file storage and WebTorrent; the profile is removed after the
 Application and editor styles live in `app/styles/` and are linked through Vite
 asset URLs, so deployments change the URL when the CSS changes.
 
-`npm start` runs the production build. Supply `SESSION_SECRET` securely (at least 32 characters) and Redis connection settings; production refuses the old public fallback secret. `/health` checks Redis and returns the embedded `APP_REVISION`. Production uses `server.mjs`; behind HTTPS termination, configure verified immediate proxy addresses in `TRUSTED_PROXY_CIDRS` and ensure the proxy overwrites forwarding headers. Untrusted peers cannot spoof protocol/host/port. Google login additionally needs the correct `GOOGLE_CLIENT_ID` and HTTPS access to Google's certificate endpoint. Browser WebTorrent requires a secure context (HTTPS or localhost) and working peer/tracker connectivity.
+`npm start` runs the production build. Supply Redis connection settings. `/health` checks Redis and returns the embedded `APP_REVISION`. Production uses `server.mjs`; behind HTTPS termination, configure verified immediate proxy addresses in `TRUSTED_PROXY_CIDRS` and ensure the proxy overwrites forwarding headers. Untrusted peers cannot spoof protocol/host/port. Browser WebTorrent requires a secure context (HTTPS or localhost) and working peer/tracker connectivity.
 
 Routes are registered explicitly in `app/routes.ts`; add new route modules there so their URLs and IDs remain part of the application.
 
@@ -51,4 +51,4 @@ The npm scripts target the Linux development/deployment environment. Use WSL or 
 
 See [compatibility and residual dependency advisories](../docs/COMPATIBILITY.md) and [release/rollback procedures](../docs/RELEASE.md). Container builds use the committed lockfile, exclude local secrets, and run as an unprivileged user. Do not use the historical cleanup/deployment commands to stop the entire host or prune rollback images.
 
-The [anonymous Share model](../docs/SHARES.md) documents canonical infoHash IDs, local personal files, explicit access renewal, API examples and the new Redis namespace. Google login is independent of shares and does not sync local file records.
+The [anonymous Share model](../docs/SHARES.md) documents canonical infoHash IDs, local personal files, explicit access renewal, API examples and the new Redis namespace.

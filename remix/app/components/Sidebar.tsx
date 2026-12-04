@@ -256,14 +256,14 @@ export default function Sidebar({ items, q, searching }: { items: SidebarItem[];
           const label = text ? `${text.title} #${text.token}` : file?.displayName || file?.share?.token
             ? `${file?.displayName || ""} #${file?.share?.token || "------"}`.trim() : "No Name";
           const token = file?.share?.token;
-          const lastDate = file?.share?.lastAccessedAt;
+          const lastDate = text?.lastAccessedAt ?? file?.share?.lastAccessedAt;
           const days = lastDate ? Math.floor((Date.now() - new Date(lastDate).getTime()) / 86400000) : 0;
-          const isExpired = file?.status === "expired";
+          const isExpired = (text?.status ?? file?.status) === "expired";
           const path = text ? `/texts/${text.id}` : `/files/${file!.shareId || file!.id}${file!.shareId ? "" : "/edit"}`;
           return <li key={`${item.kind}:${item.record.id}`}>
             <ItemTooltip label={label}>
               <NavLink className={({ isActive, isPending }) => isActive ? "active" : isPending ? "pending" : ""}
-                to={path} onClick={closeDrawer} aria-label={label}
+                to={path} onClick={closeDrawer} aria-label={isExpired ? label + " (expired)" : label}
                 style={{ textDecoration: isExpired ? "line-through" : "none" }}>
                 <i className={`${file ? fileIcon(file) : "fas fa-file-code"} sidebar-file-icon`} aria-hidden="true" />
                 <span className="sidebar-entry-label">{!text && !file?.displayName && !token ? <i>No Name</i> : label}</span>

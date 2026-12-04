@@ -500,22 +500,6 @@ body:not(:has(.transfer-status)) #detail:has(#index-page) {
   width: 100%;
 }
 
-.google-login-container {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 1rem;
-  margin: 2.5rem;
-  margin-bottom: 1rem;
-  margin-top: auto;
-}
-
-.login-button {
-  display: flex;
-  flex-direction: column;
-  margin: 0 auto;
-}
-
 .hidden {
   display: none;
 }
@@ -663,9 +647,6 @@ body:not(:has(.transfer-status)) #detail:has(#index-page) {
     background: url("/svg/w2w_flat.svg") center / contain no-repeat;
   }
   #tokenInput { max-width: 100%; }
-  .google-login-container { min-width: 0; margin: auto 0 1rem; }
-  .login-button { max-width: 100%; }
-  .login-button > p { overflow-wrap: anywhere; }
   #fileList { margin: 10px 0; overflow-wrap: anywhere; }
   .footer { flex-wrap: wrap; justify-content: center; gap: 0.5rem; margin-right: 0; }
 

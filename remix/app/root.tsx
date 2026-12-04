@@ -21,11 +21,9 @@ import textEditorStyles from "~/styles/text-editor.css?url";
 import sidebarStyles from "~/styles/sidebar.css?url";
 import "sonner/dist/styles.css";
 import { useEffect } from "react";
-import { randomUUID } from "node:crypto";
-import { commitSession, getSession, getUserSession, getVisitorSession } from "~/utils/session.server";
 import { getLocalFile, putLocalFile, useLocalFiles } from "~/utils/files.local";
 import type { PublicShare } from "~/utils/files.local";
-import { forgetTexts, useLocalTexts } from "~/utils/texts.local";
+import { setTextAvailability, useLocalTexts } from "~/utils/texts.local";
 
 export const links: LinksFunction = () => [
   { rel: "stylesheet", href: appStyles },
@@ -35,12 +33,6 @@ export const links: LinksFunction = () => [
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const q = new URL(request.url).searchParams.get("q");
-  // Authentication remains optional and independent of shares and local files.
-  if (!await getUserSession(request) && !await getVisitorSession(request)) {
-    const session = await getSession(request);
-    session.set("visitor", { sub: randomUUID() });
-    return data({ q }, { headers: { "Set-Cookie": await commitSession(session) } });
-  }
   return data({ q });
 };
 
@@ -97,8 +89,8 @@ export default function App() {
           const result: { missing?: unknown } = await response.json();
           if (controller.signal.aborted || !Array.isArray(result.missing)) continue;
           const missing = result.missing.filter((id): id is string => typeof id === "string" && batch.includes(id));
-          if (missing.length) forgetTexts(missing, true);
-        } catch { /* Network and storage errors never remove local text history. */ }
+          setTextAvailability(batch, missing);
+        } catch { /* Network and storage errors never mark a share expired. */ }
       }
     }
     void check();

@@ -7,9 +7,11 @@ import {
   useLoaderData,
   useNavigation,
   useNavigate,
+  useRevalidator,
   useSubmit,
 } from "react-router";
 import { useEffect, useRef, useState, useCallback } from "react";
+import * as FormatSelect from "@radix-ui/react-select";
 import MonacoEditor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { toast } from "sonner";
@@ -17,15 +19,15 @@ import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from
 import { getTextTitle } from "~/utils/text-title";
 import { ShareValidationError } from "~/utils/share.server";
 import { isTextLanguage, textLanguages, type TextLanguage } from "~/utils/text-language";
-import { forgetText, rememberText, type TextSummary } from "~/utils/texts.local";
+import { forgetText, rememberText, setTextAvailability, useLocalTexts, type TextSummary } from "~/utils/texts.local";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
-  const text = params.textId ? await getTextByTextId(params.textId) : null;
-  if (!text) return redirect("/?message=Text+Not+Found");
-  return data({ text }, { headers: { "Cache-Control": "no-store" } });
+  const textId = params.textId || "";
+  const text = textId ? await getTextByTextId(textId) : null;
+  return data({ text, textId }, { status: text ? 200 : 410, headers: { "Cache-Control": "no-store" } });
 };
 
-interface ActionData { success?: boolean; message?: string; text?: TextSummary }
+interface ActionData { success?: boolean; expired?: boolean; message?: string; text?: TextSummary }
 
 export const action = async ({ params, request }: ActionFunctionArgs) => {
   if (!params.textId) return data({ success: false, message: "Text not found" }, { status: 404 });
@@ -53,7 +55,7 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
           id: text.id, token: text.token, lastAccessedAt: text.lastAccessedAt,
           title: getTextTitle(text),
         } }
-        : { success: false, message: "This text share has expired" }, { status: text ? 200 : 404 });
+        : { success: false, expired: true, message: "This text share has expired" }, { status: text ? 200 : 404 });
     }
     return data({ success: false, message: "Unknown intent" }, { status: 400 });
   } catch (error) {
@@ -63,10 +65,36 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
   }
 };
 
-export default function TextEditor() {
+export default function TextRoute() {
+  const { text, textId } = useLoaderData<typeof loader>();
+  return text ? <TextEditor key={text.id} text={text} /> : <ExpiredText textId={textId} />;
+}
+
+function ExpiredText({ textId }: { textId: string }) {
+  const navigate = useNavigate();
+  const saved = useLocalTexts().find(({ id }) => id === textId);
+  useEffect(() => {
+    if (textId) try { setTextAvailability([textId], [textId]); } catch { /* The expiry page still works. */ }
+  }, [textId]);
+  return <div id="contact">
+    <div className="file-type"><i className="fas fa-file-code fa-2x file-icon" aria-hidden="true" /></div>
+    <div className="file-description">
+      <h1 className="file-title">{saved?.title ?? "Text share expired"}</h1>
+      <p className="file-message" role="status">This text share has expired and its contents are no longer available.</p>
+      {saved && <div className="file-actions"><button type="button" onClick={() => {
+        try { forgetText(textId); } catch { return; }
+        navigate("/");
+        toast.success("Removed from your list.");
+      }}>Delete from my list</button></div>}
+    </div>
+  </div>;
+}
+
+function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getTextByTextId>>> }) {
   const submit = useSubmit();
   const navigation = useNavigation();
   const navigate = useNavigate();
+  const { revalidate } = useRevalidator();
   const [hasMounted, setHasMounted] = useState(false);
   const [compactEditor, setCompactEditor] = useState(false);
   useEffect(() => {
@@ -77,7 +105,6 @@ export default function TextEditor() {
     compact.addEventListener("change", update);
     return () => compact.removeEventListener("change", update);
   }, []);
-  const { text } = useLoaderData<typeof loader>();
   const [content, setContent] = useState(
     text.content ?? "# Welcome\n\nStart typing...",
   );
@@ -85,15 +112,6 @@ export default function TextEditor() {
   const language = editedLanguage ?? text.language ?? "markdown";
   const [editedTitle, setEditedTitle] = useState<string | null>(null);
   const title = editedTitle ?? getTextTitle(text);
-  const currentTextIdRef = useRef(text.id);
-  useEffect(() => {
-    if (text.id !== currentTextIdRef.current) {
-      setContent(text.content);
-      setEditedTitle(null);
-      setEditedLanguage(null);
-      currentTextIdRef.current = text.id;
-    }
-  }, [text]);
   useEffect(() => {
     // Loaders can run for revalidation and prefetch. Only a mounted document
     // counts as a reader; background loader requests never extend its TTL.
@@ -103,12 +121,13 @@ export default function TextEditor() {
       body: new URLSearchParams({ intent: "access" }),
       signal: controller.signal,
     }).then((response) => {
-      if (!response.ok) toast.error("This text share has expired");
+      if (response.status === 404 || response.status === 410) void revalidate();
+      else if (!response.ok) toast.error("Could not refresh this text share");
     }).catch((error: unknown) => {
       if (!(error instanceof DOMException && error.name === "AbortError")) toast.error("Could not refresh this text share");
     });
     return () => controller.abort();
-  }, [text.id]);
+  }, [text.id, revalidate]);
   const [isSaving, setIsSaving] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const actionData = useActionData<ActionData>();
@@ -157,10 +176,12 @@ export default function TextEditor() {
             }
           : {}),
       });
+    } else if (actionData.expired) {
+      void revalidate();
     } else if (actionData.message) {
       toast.error(actionData.message);
     }
-  }, [actionData]);
+  }, [actionData, revalidate]);
 
   const handleEditorDidMount: OnMount = (editor) => {
     editorRef.current = editor;
@@ -250,19 +271,26 @@ export default function TextEditor() {
           </p>
         </div>
         <div id="text-editor-header-right">
-          <select
-            value={language}
-            onChange={(e) => { if (isTextLanguage(e.target.value)) setEditedLanguage(e.target.value); }}
-            disabled={busy}
-            title="Select programming language"
-            aria-label="Select programming language"
-          >
-            {textLanguages.map((lang) => (
-              <option key={lang.value} value={lang.value}>
-                {lang.label}
-              </option>
-            ))}
-          </select>
+          <FormatSelect.Root value={language} disabled={busy} onValueChange={(value) => {
+            if (isTextLanguage(value)) setEditedLanguage(value);
+          }}>
+            <FormatSelect.Trigger className="text-format-trigger" aria-label="Select programming language">
+              <FormatSelect.Value />
+              <FormatSelect.Icon asChild><i className="fas fa-chevron-down" aria-hidden="true" /></FormatSelect.Icon>
+            </FormatSelect.Trigger>
+            <FormatSelect.Portal>
+              <FormatSelect.Content className="text-format-menu" position="popper" align="end" sideOffset={8} collisionPadding={12}>
+                <FormatSelect.ScrollUpButton className="text-format-scroll" aria-hidden="true">↑</FormatSelect.ScrollUpButton>
+                <FormatSelect.Viewport className="text-format-options">
+                  {textLanguages.map((lang) => <FormatSelect.Item className="text-format-option" key={lang.value} value={lang.value}>
+                    <FormatSelect.ItemText>{lang.label}</FormatSelect.ItemText>
+                    <FormatSelect.ItemIndicator className="text-format-check" aria-hidden="true">✓</FormatSelect.ItemIndicator>
+                  </FormatSelect.Item>)}
+                </FormatSelect.Viewport>
+                <FormatSelect.ScrollDownButton className="text-format-scroll" aria-hidden="true">↓</FormatSelect.ScrollDownButton>
+              </FormatSelect.Content>
+            </FormatSelect.Portal>
+          </FormatSelect.Root>
           <button
             className="text-save-button"
             onClick={handleSave}

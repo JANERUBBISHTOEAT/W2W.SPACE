@@ -165,7 +165,6 @@ for the required repository variables, registry credentials and trusted SSH key.
 - **P2P Engine**: [WebTorrent](https://github.com/webtorrent/webtorrent) - Peer-to-peer file sharing
 - **Editor**: Monaco Editor - VS Code's editor embedded in browser
 - **Database**: Redis - Fast, in-memory data store
-- **OAuth**: Google OAuth 2.0 - Secure authentication
 - **Styling**: CSS3 with custom design
 - **Icons**: Font Awesome
 
@@ -203,7 +202,7 @@ CSCC09-24F-Project/
 - **Network Restrictions**: May not work on heavily firewalled networks (corporate, university networks)
 - **Public Protocol**: Files are shared via public magnet links; short tokens are convenience codes, not authentication
 - **No Offline File Storage**: File bytes remain on peers; metadata and text shares expire after 30 idle days
-- **Browser-Local History**: Personal file names, notes and favorites are stored only in this browser; optional Google login does not sync them
+- **Browser-Local History**: Personal file names, notes and favorites are stored only in this browser
 
 ---
 
