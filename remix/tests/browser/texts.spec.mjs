@@ -284,7 +284,7 @@ test("expired text stays in personal history until explicitly removed", async ({
   await expect(textLink(page, text)).toHaveAccessibleName(/expired/i);
   expect((await history(page))[0].status).toBe("expired");
   await textLink(page, text).click();
-  await expect(page.getByRole("status")).toContainText("This text share has expired");
+  await expect(page.locator(".deleted-share").getByRole("status")).toContainText("This text share has expired");
   await expect(page.locator(".monaco-editor")).toHaveCount(0);
   await expect(textLink(page, text)).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("w2w-expired-text-kept.png") });
@@ -313,4 +313,44 @@ test.describe("text format on touch screens", () => {
     await option.tap();
     await expect(format).toHaveText("JavaScript");
   });
+});
+
+test("the original Deleted page and expired file records share one view", async ({ page, application, redis }, testInfo) => {
+  await page.goto(application.baseURL + "/deleted");
+  await expect(page.locator(".deleted-share").getByRole("heading", { name: "Deleted" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete from my list" })).toHaveCount(0);
+
+  const id = "f7".repeat(20);
+  const path = `/files/${id}`;
+  const response = await page.request.post(application.baseURL + "/api/files", {
+    form: { intent: "publish", magnet: `magnet:?xt=urn:btih:${id}`, filename: "Expired example.txt", filesize: "12" },
+  });
+  expect(response.ok()).toBe(true);
+  const { share } = await response.json();
+  await page.evaluate(value => localStorage.setItem("w2w.files.v1", JSON.stringify([value])), {
+    id, shareId: id, share, displayName: "Expired example.txt", notes: "Personal fixture",
+    favorite: false, createdAt: new Date().toISOString(), direction: "receive",
+  });
+  await page.goto(application.baseURL + path);
+  await expect(page.getByRole("button", { name: "Seed" })).toBeVisible();
+
+  const key = `w2w:v2:share:file:${id}`;
+  await redis.pexpire(key, 1);
+  await expect.poll(() => redis.exists(key)).toBe(0);
+  await page.reload();
+  const sidebarFile = page.locator(`#sidebar nav a[href="${path}"]`);
+  await expect(sidebarFile).toHaveAccessibleName(/expired/i);
+  const expired = page.locator(".deleted-share");
+  await expect(expired.getByRole("heading", { name: "Expired example.txt" })).toBeVisible();
+  await expect(expired.getByRole("status")).toContainText("This file share has expired");
+  await expect(page.getByRole("button", { name: "Seed" })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("w2w-expired-file.png") });
+  await expired.getByRole("button", { name: "Delete from my list" }).click();
+  await expect(page).toHaveURL(application.baseURL + "/");
+  await expect(sidebarFile).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+
+  await page.goto(application.baseURL + path);
+  await expect(expired.getByRole("heading", { name: "File share unavailable" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete from my list" })).toHaveCount(0);
 });

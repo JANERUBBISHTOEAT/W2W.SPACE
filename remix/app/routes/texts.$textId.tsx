@@ -15,6 +15,7 @@ import * as FormatSelect from "@radix-ui/react-select";
 import MonacoEditor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { toast } from "sonner";
+import DeletedShare from "~/components/DeletedShare";
 import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from "~/utils/text.server";
 import { getTextTitle } from "~/utils/text-title";
 import { ShareValidationError } from "~/utils/share.server";
@@ -76,18 +77,15 @@ function ExpiredText({ textId }: { textId: string }) {
   useEffect(() => {
     if (textId) try { setTextAvailability([textId], [textId]); } catch { /* The expiry page still works. */ }
   }, [textId]);
-  return <div id="contact">
-    <div className="file-type"><i className="fas fa-file-code fa-2x file-icon" aria-hidden="true" /></div>
-    <div className="file-description">
-      <h1 className="file-title">{saved?.title ?? "Text share expired"}</h1>
-      <p className="file-message" role="status">This text share has expired and its contents are no longer available.</p>
-      {saved && <div className="file-actions"><button type="button" onClick={() => {
-        try { forgetText(textId); } catch { return; }
-        navigate("/");
-        toast.success("Removed from your list.");
-      }}>Delete from my list</button></div>}
-    </div>
-  </div>;
+  return <DeletedShare
+    title={saved?.title || "Text share expired"}
+    message="This text share has expired and its contents are no longer available."
+    onRemove={saved ? () => {
+      try { forgetText(textId); } catch { return; }
+      navigate("/");
+      toast.success("Removed from your list.");
+    } : undefined}
+  />;
 }
 
 function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getTextByTextId>>> }) {

@@ -135,10 +135,12 @@ export function useLocalFile(id: string) {
   const file = files.find((entry) => entry.id === id || entry.shareId === id);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
+  const [expiredId, setExpiredId] = useState<string>();
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(undefined);
+    setExpiredId(undefined);
     const local = getLocalFile(id);
     const shareId = local?.shareId || (/^[a-f0-9]{40}$/i.test(id) ? id.toLowerCase() : undefined);
     if (!shareId) {
@@ -155,13 +157,17 @@ export function useLocalFile(id: string) {
       if (cancelled) return;
       if (response.ok && result.share) rememberShare(result.share, local?.direction, local?.id);
       else if (response.status === 404 || response.status === 410) {
-        if (local) putLocalFile({ ...(getLocalFile(local.id) || local), status: "expired" });
-        else setError("This share has expired or could not be found.");
+        const current = local && getLocalFile(local.id);
+        if (current) putLocalFile({ ...current, status: "expired" });
+        else {
+          setExpiredId(id);
+          setError("This share has expired or could not be found.");
+        }
       } else setError("Could not load this share. Please try again.");
     }).catch(() => {
       if (!cancelled) setError("Could not load this share. Please try again.");
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [id]);
-  return { file, loading, error };
+  return { file, loading, error, expired: expiredId === id };
 }

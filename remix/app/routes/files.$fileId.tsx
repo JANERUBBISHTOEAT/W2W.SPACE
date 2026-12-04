@@ -9,6 +9,7 @@ import {
 import type { FunctionComponent } from "react";
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
+import DeletedShare from "~/components/DeletedShare";
 import { fileIconMap } from "~/utils/constants";
 import { putLocalFile, removeLocalFile, useLocalFile } from "~/utils/files.local";
 import type { LocalFile } from "~/utils/files.local";
@@ -43,7 +44,26 @@ export default function File() {
   };
 
   const { fileId } = useLoaderData<typeof loader>();
-  const { file: personalFile, loading, error } = useLocalFile(fileId);
+  const { file: personalFile, loading, error, expired } = useLocalFile(fileId);
+  const removeFromList = (entry: LocalFile) => {
+    try { removeLocalFile(entry.id); } catch { return; }
+    navigate("/");
+    toast.success("Removed from your list.", {
+      action: { label: "Undo", onClick: () => {
+        try { putLocalFile(entry); } catch { return; }
+        navigate(`/files/${entry.shareId || entry.id}`);
+      } },
+    });
+  };
+  if (personalFile?.status === "expired") return <DeletedShare
+    title={personalFile.displayName || "File share expired"}
+    message="This file share has expired. Your personal notes are kept in this browser."
+    onRemove={() => removeFromList(personalFile)}
+  />;
+  if (!personalFile && expired) return <DeletedShare
+    title="File share unavailable"
+    message="This file share has expired or could not be found."
+  />;
   if (!personalFile) return <p>{loading ? "Loading…" : error || "This file is not in this browser."}</p>;
   const file = { ...personalFile.share, ...personalFile, filename: personalFile.displayName };
   const token = file.token;
@@ -78,7 +98,6 @@ export default function File() {
         </h1>
 
         <p className="file-title-spacer" aria-hidden="true" />
-        {personalFile.status === "expired" ? <p className="file-message" role="status">This share has expired. Your personal notes are kept in this browser.</p> : null}
         {error ? <p className="file-message" role="alert">{error}</p> : null}
         {typeof file.size === "number" && file.size >= 0 ? <p className="file-size">Size: {prettyBytes(file.size)}</p> : null}
         {file.notes ? (
@@ -101,16 +120,7 @@ export default function File() {
               toast.warning("Remove this record from this browser? The share stays available.", {
                 action: {
                   label: "Yes, delete it!",
-                  onClick: () => {
-                    removeLocalFile(personalFile.id);
-                    navigate("/");
-                    toast.success("Deleted", {
-                      action: { label: "Undo", onClick: () => {
-                        putLocalFile(personalFile);
-                        navigate(`/files/${personalFile.shareId || personalFile.id}`);
-                      } },
-                    });
-                  },
+                  onClick: () => removeFromList(personalFile),
                 },
                 cancel: { label: "Cancel", onClick: () => {} },
               });

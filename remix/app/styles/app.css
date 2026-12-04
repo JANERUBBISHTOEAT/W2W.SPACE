@@ -756,3 +756,31 @@ body:has(.transfer-status) #detail {
   .transfer-tape::before { animation: none; }
   .transfer-motion-toggle { display: none; }
 }
+
+.deleted-share {
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: 2rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  text-align: center;
+}
+.deleted-share > svg {
+  opacity: .45;
+}
+.deleted-share > h1 {
+  margin: 0;
+  font-size: 2rem;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.deleted-share > p {
+  margin: 0;
+  max-width: 36ch;
+}
+.deleted-share button {
+  min-height: 44px;
+}
