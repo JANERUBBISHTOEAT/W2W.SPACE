@@ -181,6 +181,7 @@ reviewed Dockerfile, npm manifests, Docker ignore file and exact upstream Node
 image, it reuses the immutable image deployed at `1918021`. The build replaces
 the application directories and server modules in one layer. Each eligible
 release starts from that same image. A changed input selects a full build.
+Custom image repositories also use the full build with their own credentials.
 Keep the recorded input fingerprint tied to that reviewed release. Renew it
 only after verifying the runtime recipe and dependencies against a new
 independently built and deployed donor.
