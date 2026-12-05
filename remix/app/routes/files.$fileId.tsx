@@ -35,7 +35,7 @@ async function removeBrowserCopy(entry: LocalFile) {
       removed = true;
     });
   } catch (error) {
-    if (removed && !getLocalFile(shareId)) putLocalFile(entry);
+    if (removed) keepBackedUpFileInList(entry);
     throw error;
   }
 }
