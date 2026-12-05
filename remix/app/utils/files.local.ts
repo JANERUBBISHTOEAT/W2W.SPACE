@@ -90,7 +90,7 @@ export function getLocalFile(id: string) {
 }
 
 // Tabs opened before the removal journal only broadcast changes to the file list.
-type HistoryObserver = (file: LocalFile, removed: boolean) => void;
+type HistoryObserver = (file: LocalFile, change: "added" | "removed" | "restored") => void;
 const historyObservers = new Set<HistoryObserver>();
 function historyByShare(value: string | null) {
   const result = new Map<string, LocalFile>();
@@ -107,12 +107,14 @@ if (typeof window !== "undefined" && window.addEventListener) window.addEventLis
     const latest = localStorage.getItem(LOCAL_FILES_KEY);
     const current = latest === event.newValue ? after : historyByShare(latest);
     for (const [shareId, file] of before) {
-      if (after.get(shareId)?.id === file.id || current.get(shareId)?.id === file.id) continue;
-      for (const observer of historyObservers) observer(file, true);
+      if (after.get(shareId)?.id === file.id) continue;
+      // Undo can restore the same UUID before this deletion event is delivered.
+      const change = current.get(shareId)?.id === file.id ? "restored" : "removed";
+      for (const observer of historyObservers) observer(file, change);
     }
     for (const [shareId, file] of after) {
       if (before.get(shareId)?.id === file.id || current.get(shareId)?.id !== file.id) continue;
-      for (const observer of historyObservers) observer(file, false);
+      for (const observer of historyObservers) observer(file, "added");
     }
   } catch { /* A malformed or unavailable list cannot identify a removed record. */ }
 });
@@ -122,28 +124,33 @@ export function beginFileReceive(shareId?: string, onRemoved?: () => void) {
   const started = Date.now();
   const removals = watchFileRemovals(shareId, onRemoved);
   const records = new Map(listLocalFiles().filter(file => file.shareId && (!shareId || file.shareId === shareId))
-    .map(file => [file.shareId, file.id]));
+    .map(file => [file.shareId, { id: file.id, atStart: true }]));
   let target = shareId;
-  const observe: HistoryObserver = (file, removed) => {
+  const observe: HistoryObserver = (file, change) => {
     const id = file.shareId;
     if (!id || (target && target !== id)) return;
     const known = records.get(id);
-    if (!removed) {
-      if (!known && isLocalFile(file)) records.set(id, file.id);
+    if (change === "added") {
+      if (!known && isLocalFile(file)) records.set(id, { id: file.id, atStart: false });
       return;
     }
-    // A queued deletion for an earlier UUID must not interrupt a newer receive.
-    // An unwitnessed row created in our starting millisecond, or without a
-    // usable date, is ambiguous. Let deletion win until an explicit retry.
+    if (known && known.id !== file.id) return;
     const created = Date.parse(file.createdAt);
-    const predates = created < started && new Date(created).toISOString() === file.createdAt;
-    if (known ? known === file.id : !predates) removals.removed(id);
+    const dated = Number.isFinite(created) && new Date(created).toISOString() === file.createdAt;
+    if (change === "restored") {
+      // An already-restored row can also belong to a fresh request after Undo.
+      // Only creation strictly after this request proves the deletion was later.
+      if (!known?.atStart && dated && created > started) removals.removed(id);
+    } else if (known || !dated || created >= started) {
+      // While the row is gone, an ambiguous timestamp yields to deletion.
+      removals.removed(id);
+    }
   };
   historyObservers.add(observe);
   return {
     allows(id: string) {
       const previous = records.get(id);
-      return removals.allows(id) && (!previous || getLocalFile(id)?.id === previous);
+      return removals.allows(id) && (!previous || getLocalFile(id)?.id === previous.id);
     },
     identify(id: string) { target = id; return removals.identify(id); },
     changed: removals.changed,
