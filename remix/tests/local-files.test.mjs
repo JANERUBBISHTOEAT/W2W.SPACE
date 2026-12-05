@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomUUID, webcrypto } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
@@ -27,18 +27,19 @@ const compiled = await build({
 function browser(records = new Map()) {
   const notifications = [];
   const module = { exports: {} };
+  const window = new EventTarget();
   const storage = {
     getItem: (key) => records.get(key) ?? null,
     setItem: (key, value) => records.set(key, value),
   };
   runInNewContext(compiled.outputFiles[0].text, {
     module, exports: module.exports,
-    window: { dispatchEvent() {} },
+    window,
     localStorage: storage,
-    crypto: { randomUUID },
+    crypto: { randomUUID, subtle: webcrypto.subtle }, TextEncoder,
     Event, notifications,
   });
-  return { store: module.exports, records, storage, notifications };
+  return { store: module.exports, records, storage, notifications, window };
 }
 
 const share = {
@@ -219,4 +220,64 @@ test("Undo after reopening a removed canonical share preserves its new UUID and 
   assert.equal(restored.favorite, true);
   assert.equal(restored.notes, "After reopening");
   assert.equal(store.listLocalFiles().length, 1);
+});
+
+test("a late receive cannot claim a file another tab added and removed while its token was unresolved", async () => {
+  const first = browser();
+  const second = browser(first.records);
+  const cold = first.store.beginFileReceive();
+  const entry = second.store.rememberShare(share);
+  const existing = first.store.beginFileReceive(share.id);
+  (await second.store.prepareLocalFileRemoval(entry))();
+  const retry = first.store.beginFileReceive(share.id);
+  await Promise.all([cold.identify(share.id), existing.identify(share.id), retry.identify(share.id)]);
+  assert.equal(cold.allows(share.id), false);
+  assert.equal(existing.allows(share.id), false);
+  assert.equal(retry.allows(share.id), true);
+  assert.ok(![...first.records.values()].some(value => value.includes(share.id)), "deletion stores no usable share link");
+  second.store.keepBackedUpFileInList(entry);
+  assert.equal(cold.allows(share.id), false);
+  assert.equal(existing.allows(share.id), false, "Undo with the same UUID does not resume the old receive");
+  assert.equal(retry.allows(share.id), true);
+  for (const intent of [cold, existing, retry]) intent.close();
+});
+
+test("a profile without writable history can receive, and a failed deletion-journal write still cancels the local operation", async () => {
+  const { store, storage } = browser();
+  const cold = store.beginFileReceive();
+  const write = storage.setItem;
+  storage.setItem = (key, value) => {
+    if (key !== store.LOCAL_FILES_KEY) throw new Error("Quota exceeded");
+    write(key, value);
+  };
+  for (const id of ["b".repeat(40), share.id]) {
+    const entry = store.rememberShare({ ...share, id });
+    (await store.prepareLocalFileRemoval(entry))();
+  }
+  await cold.identify(share.id);
+  assert.equal(cold.allows(share.id), false);
+  assert.equal(cold.changed(), true);
+  storage.setItem = () => { throw new Error("Storage unavailable"); };
+  const next = store.beginFileReceive(share.id);
+  await next.identify(share.id);
+  assert.equal(next.allows(share.id), true);
+  cold.close();
+  next.close();
+});
+
+test("clearing the deletion journal invalidates an outstanding lookup without blocking the next receive", async () => {
+  const profile = browser();
+  const entry = profile.store.rememberShare(share);
+  (await profile.store.prepareLocalFileRemoval(entry))();
+  const old = profile.store.beginFileReceive();
+  profile.records.clear();
+  const change = new Event("storage");
+  Object.defineProperty(change, "key", { value: null });
+  profile.window.dispatchEvent(change);
+  const next = profile.store.beginFileReceive();
+  await Promise.all([old.identify(share.id), next.identify(share.id)]);
+  assert.equal(old.allows(share.id), false);
+  assert.equal(next.allows(share.id), true);
+  old.close();
+  next.close();
 });
