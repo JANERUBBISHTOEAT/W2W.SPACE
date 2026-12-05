@@ -166,9 +166,9 @@ insufficient. After artifact validation and publication authorization:
 ./deploy-auto.sh publish
 ```
 
-This publishes the commit tag and prints registry digest references. Select the
-matching `zheyuanwei/w2w@sha256:...` reference for release. It does not deploy.
-`W2W_IMAGE_REPOSITORY` can explicitly select another approved repository.
+This publishes the commit tag and prints the matching immutable reference to
+standard output. The default repository is `zheyuanwei/w2w`. Set
+`W2W_IMAGE_REPOSITORY` to select another approved repository.
 Existing proxy and CA trust are preserved during builds; TLS verification stays
 enabled.
 

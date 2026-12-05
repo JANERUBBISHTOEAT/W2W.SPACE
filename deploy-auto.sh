@@ -62,6 +62,19 @@ require_verified() {
     fail 'Run verify/build successfully for this exact clean commit first.'
 }
 
+# Moby's RepoDigests can omit Docker Hub and its official "library/" namespace.
+canonical_repository() {
+  local repository=$1 domain=${1%%/*}
+  if [[ $repository == */* ]]; then
+    case $domain in
+      docker.io|index.docker.io) repository=${repository#*/} ;;
+      localhost|*.*|*:*) printf '%s\n' "$repository"; return ;;
+    esac
+  fi
+  [[ $repository == */* ]] || repository="library/$repository"
+  printf 'docker.io/%s\n' "$repository"
+}
+
 require_coordinated_release() {
   [[ ${W2W_RELEASE_APPROVED:-} == 1 ]] || fail 'Coordinate the server change, then set W2W_RELEASE_APPROVED=1.'
   [[ -n $deploy_target ]] || fail 'Set DEPLOY_SERVER to the SSH user@hostname before deploying.'
@@ -170,9 +183,19 @@ case "$action" in
     require_verified
     [[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") == "$revision" ]] ||
       fail 'The local image revision does not match the verified commit.'
-    docker push "$image"
-    printf 'Published digest(s); use the matching repository@sha256 reference for release:\n'
-    docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image"
+    docker push "$image" >&2
+    references=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image")
+    expected=$(canonical_repository "$image_repository")
+    while IFS= read -r reference; do
+      [[ $reference =~ ^([^@]+)@(sha256:[0-9a-f]{64})$ ]] || continue
+      repository=${BASH_REMATCH[1]}
+      digest=${BASH_REMATCH[2]}
+      if [[ $(canonical_repository "$repository") == "$expected" ]]; then
+        printf '%s@%s\n' "$image_repository" "$digest"
+        exit 0
+      fi
+    done <<< "$references"
+    fail 'No published digest matched the configured repository.'
     ;;
   release)
     require_coordinated_release
