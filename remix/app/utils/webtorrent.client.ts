@@ -3,7 +3,7 @@ import { verifySeed } from "./verify-seed.client";
 import { prettyBytes } from "./functions";
 import { createTransferState } from "./transfer-state";
 import { normalizeInfoHash } from "./infohash";
-import { getLocalFile, keepBackedUpFileInList } from "./files.local";
+import { getLocalFile, LOCAL_FILES_KEY } from "./files.local";
 import { saveBackup, type FileBackup } from "./share-backups";
 
 // @types/webtorrent describes the pre-v2 callback API. Keep the current browser
@@ -12,7 +12,7 @@ export interface BrowserTorrentFile {
   readonly name: string;
   readonly path?: string;
   readonly type?: string;
-  blob(): Promise<Blob>;
+  stream(): ReadableStream<Uint8Array<ArrayBuffer>>;
 }
 
 export interface BrowserTorrent {
@@ -51,6 +51,7 @@ let clientPromise: Promise<BrowserTorrentClient> | undefined;
 // longer-lived seed. Re-receiving the same torrent starts a fresh session.
 interface ReceiveSession {
   cancelled: boolean;
+  recordId?: string;
   completed: boolean;
   torrent?: Promise<BrowserTorrent>;
   saving?: Promise<void>;
@@ -61,12 +62,43 @@ interface ReceiveSession {
   blobs: Map<BrowserTorrentFile, Blob>;
 }
 const receiving = new Map<string, ReceiveSession>();
+// Storage events cross tabs and are queued in order. Match the removed local
+// record's ID so a delayed event cannot cancel a freshly received replacement.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === null) {
+      for (const id of receiving.keys()) void forgetReceivedFile(id);
+      return;
+    }
+    if (event.key !== LOCAL_FILES_KEY || !event.oldValue || !receiving.size) return;
+    type Entry = { id: string; shareId?: string };
+    let previous: Entry[], next: Entry[];
+    try {
+      previous = JSON.parse(event.oldValue);
+      next = JSON.parse(event.newValue || "[]");
+    } catch { return; }
+    if (!Array.isArray(previous) || !Array.isArray(next)) return;
+    const remaining = new Set(next.map(entry => entry?.id));
+    for (const entry of previous) {
+      if (!entry?.shareId || remaining.has(entry.id)) continue;
+      const session = receiving.get(entry.shareId);
+      if (session && (!session.recordId || session.recordId === entry.id)) void forgetReceivedFile(entry.shareId);
+    }
+  });
+}
+
 function receiveSession(shareId: string): ReceiveSession {
   let session = receiving.get(shareId);
+  const recordId = getLocalFile(shareId)?.id;
+  if (session?.recordId && session.recordId !== recordId) {
+    void forgetReceivedFile(shareId);
+    session = undefined;
+  }
   if (!session) {
     session = { cancelled: false, completed: false, unsubscribe: new Set(), saved: new Set(), blobs: new Map() };
     receiving.set(shareId, session);
   }
+  session.recordId ??= recordId;
   return session;
 }
 
@@ -173,6 +205,36 @@ export async function seedFile(
   }
 }
 
+// WebTorrent's file.blob() first allocates a Uint8Array the size of the
+// whole file. Assemble native Blob parts in bounded batches instead.
+async function exportFile(file: BrowserTorrentFile, session: ReceiveSession) {
+  const reader = file.stream().getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  session.unsubscribe.add(cancel);
+  try {
+    const parts: Blob[] = [];
+    let chunks: Uint8Array<ArrayBuffer>[] = [];
+    let bytes = 0;
+    while (!session.cancelled) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      bytes += value.byteLength;
+      if (bytes >= 4 * 1024 * 1024) {
+        parts.push(new Blob(chunks));
+        chunks = [];
+        bytes = 0;
+      }
+    }
+    if (session.cancelled) throw new Error("Receive cancelled");
+    if (chunks.length) parts.push(new Blob(chunks));
+    return new Blob(parts, { type: file.type || "" });
+  } finally {
+    session.unsubscribe.delete(cancel);
+    reader.releaseLock();
+  }
+}
+
 export async function rememberTorrentBackup(torrent: BrowserTorrent, session = receiveSession(torrent.infoHash)) {
   if (session.cancelled || !torrent.done || !torrent.files.length) return;
   if (!session.copying) {
@@ -181,13 +243,13 @@ export async function rememberTorrentBackup(torrent: BrowserTorrent, session = r
     session.copying = (async () => {
       const entries: FileBackup["entries"] = [];
       for (const file of torrent.files) {
-        const blob = session.blobs.get(file) ?? await file.blob();
+        const blob = session.blobs.get(file) ?? await exportFile(file, session);
         if (session.cancelled) return;
         entries.push({ name: file.name, path: file.path, blob });
       }
-      session.writingBackup = saveBackup("file", torrent.infoHash, { name: torrent.name, entries });
+      session.writingBackup = saveBackup("file", torrent.infoHash, { name: torrent.name, entries, torrentFile: torrent.torrentFile },
+        () => !session.cancelled && getLocalFile(torrent.infoHash)?.id === snapshot.id);
       await session.writingBackup;
-      if (!session.cancelled) keepBackedUpFileInList(snapshot);
       session.blobs.clear();
     })().catch(() => {
       session.copying = undefined;
@@ -198,7 +260,8 @@ export async function rememberTorrentBackup(torrent: BrowserTorrent, session = r
 }
 
 async function saveCompletedFiles(torrent: BrowserTorrent, session: ReceiveSession) {
-  if (session.cancelled || session.completed) return;
+  if (session.cancelled) return;
+  if (session.completed) return rememberTorrentBackup(torrent, session);
   if (session.saving) return session.saving;
   session.saving = (async () => {
     toast.dismiss(toastIds.get(torrent) || `download-${torrent.infoHash}`);
@@ -206,7 +269,7 @@ async function saveCompletedFiles(torrent: BrowserTorrent, session: ReceiveSessi
     for (const file of torrent.files) {
       if (session.saved.has(file)) continue;
       try {
-        const blob = await file.blob();
+        const blob = await exportFile(file, session);
         if (session.cancelled) return;
         session.blobs.set(file, blob);
         const url = URL.createObjectURL(blob);

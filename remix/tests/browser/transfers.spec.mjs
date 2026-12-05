@@ -542,19 +542,36 @@ test("removing one received share revokes only its links and a new receive resto
       await seed.locator("#fileInput").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from(name) });
       const { share } = await (await published).json();
       await expect(seed.getByRole("button", { name: "Seed", exact: true })).toBeVisible();
+      if (shares.length === 1) {
+        await page.evaluate(id => {
+          const write = IDBObjectStore.prototype.put;
+          IDBObjectStore.prototype.put = function (value, key) {
+            if (key === "file:" + id && !window.allowBackupRetry) throw new DOMException("Test quota limit", "QuotaExceededError");
+            return write.call(this, value, key);
+          };
+        }, share.id);
+      }
       await input.fill(share.token);
       await input.press("Enter");
       const link = page.locator("#fileList a", { hasText: name });
       await expect(link).toBeVisible({ timeout: 45000 });
+      if (shares.length === 1) {
+        await expect(page.getByText(/browser could not save a backup/)).toBeVisible();
+        expect(await localFileCopy(page, share.id)).toBeNull();
+        await page.evaluate(() => { window.allowBackupRetry = true; });
+        await input.press("Enter");
+      }
       await expect.poll(() => localFileCopy(page, share.id)).toBe(name);
+      await expect(link).toHaveCount(1);
       shares.push({ ...share, url: await link.getAttribute("href") });
     }
 
     const [first, second] = shares;
-    await page.locator(`nav a[href="/files/${first.id}"]`).click();
-    await page.getByRole("button", { name: "Delete", exact: true }).click();
-    await page.getByRole("button", { name: "Yes, delete it!" }).click();
-    await expect(page).toHaveURL(application.baseURL + "/");
+    const deletingTab = await receiver.context.newPage();
+    await deletingTab.goto(application.baseURL + "/files/" + first.id);
+    await deletingTab.getByRole("button", { name: "Delete", exact: true }).click();
+    await deletingTab.getByRole("button", { name: "Yes, delete it!" }).click();
+    await expect(deletingTab).toHaveURL(application.baseURL + "/");
     await expect(page.locator("#fileList a")).toHaveCount(1);
     expect(await localFileCopy(page, first.id)).toBeNull();
     expect(await page.evaluate(url => fetch(url).then(() => true, () => false), first.url)).toBe(false);
