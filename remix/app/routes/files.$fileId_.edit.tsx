@@ -10,7 +10,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { fileIconMap, FIELD_MAX_SIZE } from "~/utils/constants";
-import { getLocalFile, keepBackedUpFileInList, putLocalFile, rememberShare, removeLocalFile, takePastedFile, useLocalFile } from "~/utils/files.local";
+import { getLocalFile, putLocalFile, rememberShare, removeLocalFile, takePastedFile, useLocalFile } from "~/utils/files.local";
 import type { LocalFile, PublicShare } from "~/utils/files.local";
 import { seedFile } from "~/utils/webtorrent.client";
 import type { BrowserTorrent } from "~/utils/webtorrent.client";
@@ -94,10 +94,11 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
         try {
           await saveBackup("file", result.share.id, {
             name: readyTorrent.name, entries: [{ name: readyTorrent.name, blob: selectedFile }],
-          });
-          keepBackedUpFileInList(localFile);
+          }, () => getLocalFile(localFile.id)?.shareId === localFile.shareId);
         } catch { toast.error("The file was shared, but this browser could not save a backup."); }
-        if (mountedRef.current) navigate(`/files/${localFile.shareId || localFile.id}/?message=File+saved`);
+        if (mountedRef.current && getLocalFile(localFile.id)?.shareId === localFile.shareId) {
+          navigate(`/files/${localFile.shareId || localFile.id}/?message=File+saved`);
+        }
       }
       return result.token;
     }).finally(() => { seedController.current = undefined; });
