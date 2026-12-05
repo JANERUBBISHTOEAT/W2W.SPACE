@@ -317,32 +317,52 @@ class Maintenance:
         require(self.hook.is_file() and not self.hook.is_symlink() and digest(self.hook) == record["hook_sha256"], "Refusing to remove an altered or unowned maintenance hook")
         self.hook.unlink()
 
-    def enable(self):
+    @staticmethod
+    def can_archive(record, restored_operations):
+        if record.get("phase") == "enable-failed-before-hook":
+            # The matching coordinator verified the previous public application.
+            return record.get("operation_token") in restored_operations
+        return record.get("phase") in ("disabled", "enable-failed-restored")
+
+    def enable(self, restored_operations=()):
         if self.state.exists() and not self.state.is_symlink() and self.record.is_file() and not self.record.is_symlink():
             previous = json.loads(self.record.read_text())
             self.owned(previous, check_operation=False)
-            require(previous.get("phase") in ("disabled", "enable-failed-restored") and not self.hook.exists() and self.anchor() is None, "Existing maintenance state requires inspection")
-            if self.assets.exists():
-                require(not self.assets.is_symlink() and set(path.name for path in self.assets.iterdir()) == {"index.html"} and not (self.assets / "index.html").is_symlink() and digest(self.assets / "index.html") == previous["page_sha256"], "Refusing altered maintenance assets")
-                (self.assets / "index.html").unlink()
+            require(self.can_archive(previous, restored_operations) and not self.hook.exists() and
+                    not self.hook.is_symlink() and self.anchor() is None, "Existing maintenance state requires inspection")
+            if self.assets.exists() or self.assets.is_symlink():
+                require(not self.assets.is_symlink() and self.assets.is_dir(), "Refusing altered maintenance assets")
+                page = self.assets / "index.html"
+                entries = list(self.assets.iterdir())
+                if entries:
+                    require(entries == [page] and not page.is_symlink() and page.is_file() and
+                            digest(page) == previous["page_sha256"], "Refusing altered maintenance assets")
+                    page.unlink()
                 self.assets.rmdir()
             self.state.rename(self.state.with_name(self.state.name + ".completed-" + str(time.time_ns())))
         require(not self.state.exists() and not self.assets.exists() and not self.hook.exists() and not self.hook.is_symlink(), "Maintenance state, assets or root hook already exist; inspect before changing them")
         require(self.anchor() is None, "A maintenance anchor already exists")
         page = HERE / "index.html"
         require(page.is_file() and not page.is_symlink() and page.stat().st_size <= 512000, "Expected the reviewed self-contained index.html")
-        self.state.mkdir(mode=0o700)
-        self.assets.mkdir(mode=0o755)
-        self.assets.chmod(0o755)
         hook = (HERE / "location-override.conf").read_text().replace("__W2W_MAINTENANCE_DOCUMENT__", self.document).replace("__W2W_MAINTENANCE_DIRECTORY__", self.assets.name).encode()
         record = {"host": self.args.host, "key": self.key, "proxy_id": self.proxy["id"], "proxy_image": IMAGE,
                   "proxy_ip": self.proxy_ip, "hook_sha256": hashlib.sha256(hook).hexdigest(),
                   "page_sha256": digest(page), "original_commit": (self.app or {}).get("env", {}).get("APP_REVISION"), "anchor": self.name}
         if self.operation_token:
             record["operation_token"] = self.operation_token
-        self.save(record, "preparing")
-        hook_installed = False
+        self.state.mkdir(mode=0o700)
         try:
+            self.save(record, "preparing")
+        except Exception:
+            if not self.record.exists():
+                self.state.rmdir()
+            raise
+        hook_installed = False
+        assets_created = False
+        try:
+            self.assets.mkdir(mode=0o755)
+            assets_created = True
+            self.assets.chmod(0o755)
             atomic(self.assets / "index.html", page.read_bytes(), 0o644)
             atomic(self.state / "nginx.conf", (HERE / "nginx.conf").read_bytes(), 0o644)
             atomic(self.hook, hook, 0o644, exclusive=True)
@@ -357,7 +377,10 @@ class Maintenance:
             return {"mode": "maintenance", "http_status": 503, "anchor": self.name, "record": str(self.record)}
         except Exception:
             if not hook_installed:
-                self.save(record, "enable-failed-before-hook")
+                if not assets_created and (self.assets.exists() or self.assets.is_symlink()):
+                    self.save(record, "enable-failed-unowned-assets")
+                else:
+                    self.save(record, "enable-failed-before-hook")
                 raise
             if record["original_commit"] and self.app_health(record["original_commit"]):
                 if self.hook.exists():

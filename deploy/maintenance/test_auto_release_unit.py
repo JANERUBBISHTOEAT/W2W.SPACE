@@ -309,6 +309,59 @@ class TransactionTests(unittest.TestCase):
         self.assert_application(NEW_ID)
         self.assertTrue(result["cleanup_warnings"] or result["error"])
 
+    def fail_preparation_write(self, name):
+        original = MAINTENANCE.atomic
+
+        def fail_selected_file(path, *args, **kwargs):
+            if path.name == name:
+                raise OSError("Temporary write failure")
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(MAINTENANCE, "atomic", fail_selected_file):
+            operation, result = self.release()
+        self.assertEqual(result["phase"], "enable-failed-restored")
+        self.assert_application(OLD_ID)
+        self.assertEqual(self.runtime.updates, [])
+        return operation
+
+    def test_retry_after_failure_writing_initial_maintenance_record(self):
+        self.fail_preparation_write("state.json")
+        _, result = self.release()
+        self.assertEqual(result["phase"], "released")
+        self.assert_application(NEW_ID)
+
+    def test_retry_after_failure_writing_first_asset(self):
+        self.fail_preparation_write("index.html")
+        _, result = self.release()
+        self.assertEqual(result["phase"], "released")
+        self.assert_application(NEW_ID)
+
+    def test_retry_after_failure_writing_anchor_config(self):
+        self.fail_preparation_write("nginx.conf")
+        _, result = self.release()
+        self.assertEqual(result["phase"], "released")
+        self.assert_application(NEW_ID)
+
+    def test_preparation_without_matching_verified_operation_is_preserved(self):
+        operation = self.fail_preparation_write("index.html")
+        record = json.loads(operation.tool.record.read_text())
+        record["operation_token"] = "f" * 32
+        contents = json.dumps(record)
+        operation.tool.record.write_text(contents)
+        _, result = self.release()
+        self.assertEqual(result["phase"], "preflight-failed")
+        self.assertEqual(operation.tool.record.read_text(), contents)
+        self.assert_application(OLD_ID)
+
+    def test_altered_preparation_asset_is_preserved(self):
+        operation = self.fail_preparation_write("nginx.conf")
+        page = operation.tool.assets / "index.html"
+        page.write_bytes(b"changed public page")
+        _, result = self.release()
+        self.assertNotEqual(result["exit_code"], 0)
+        self.assertEqual(page.read_bytes(), b"changed public page")
+        self.assert_application(OLD_ID)
+
     def test_active_manual_maintenance_is_never_adopted_or_modified(self):
         hook = self.compose / "vhost" / (self.args.host + "_location_override")
         sentinel = b"operator-owned manual maintenance\n"
