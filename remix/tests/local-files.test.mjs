@@ -147,13 +147,76 @@ test("a batch refresh writes only changed shares once and preserves local edits 
   let writes = 0;
   storage.setItem = (...args) => { writes++; return set(...args); };
   const refreshed = { ...share, lastAccessedAt: "2026-12-01T00:00:00.000Z" };
+  const atRequest = new Map(store.listLocalFiles().map(file => [file.shareId, file]));
   const results = new Map([[share.id, refreshed], [second.id, null], [removed.id, removed]]);
-  store.refreshLocalFileShares(results);
-  store.refreshLocalFileShares(results);
+  store.refreshLocalFileShares(results, atRequest);
+  store.refreshLocalFileShares(results, atRequest);
   assert.equal(writes, 1);
   assert.equal(store.getLocalFile(share.id).favorite, true);
   assert.equal(store.getLocalFile(share.id).notes, "written during refresh");
   assert.equal(store.getLocalFile(share.id).share.lastAccessedAt, refreshed.lastAccessedAt);
   assert.equal(store.getLocalFile(second.id).status, "expired");
   assert.equal(store.getLocalFile(removed.id), undefined);
+});
+
+test("late publication cannot rebind or remove a draft already published by another tab", async () => {
+  for (const alreadyKnown of [false, true]) {
+    const first = browser();
+    const second = browser(first.records);
+    const other = { ...share, id: "b".repeat(40), filename: "other.txt" };
+    const existing = alreadyKnown ? first.store.rememberShare(other) : undefined;
+    const draft = first.store.createLocalFile({ displayName: "Custom title", notes: "private", favorite: true });
+    await first.store.completeFilePublication(share, draft.id, { notes: "newer notes" });
+    const later = await second.store.completeFilePublication(other, draft.id, { displayName: "stale title", notes: "stale" });
+    assert.equal(first.store.listLocalFiles().length, 2);
+    assert.equal(first.store.getLocalFile(draft.id).shareId, share.id);
+    assert.equal(first.store.getLocalFile(draft.id).displayName, "Custom title");
+    assert.equal(first.store.getLocalFile(draft.id).notes, "newer notes");
+    assert.equal(first.store.getLocalFile(draft.id).favorite, true);
+    assert.notEqual(later.id, draft.id);
+    if (existing) assert.equal(later.id, existing.id);
+    assert.equal(later.displayName, other.filename);
+    assert.equal(later.notes, "");
+  }
+});
+
+test("late status responses cannot expire or replace a restored canonical share", () => {
+  const { store } = browser();
+  const first = store.rememberShare(share);
+  const snapshot = new Map([[share.id, first]]);
+  const restored = { ...share, token: "58", lastAccessedAt: "2026-12-05T11:00:00.000Z" };
+  store.rememberShare(restored);
+  for (const stale of [null, share]) {
+    store.refreshLocalFileShares(new Map([[share.id, stale]]), snapshot);
+    assert.equal(store.getLocalFile(share.id).status, undefined);
+    assert.equal(store.getLocalFile(share.id).share.token, "58");
+  }
+});
+
+test("concurrent field updates preserve other fields and do not recreate a removed entry", async () => {
+  const first = browser();
+  const second = browser(first.records);
+  const file = first.store.rememberShare(share);
+  await Promise.all([
+    first.store.updateFileDetails(file.id, { displayName: "New title" }),
+    second.store.updateFileDetails(file.id, { notes: "New notes" }),
+  ]);
+  assert.equal(first.store.getLocalFile(file.id).displayName, "New title");
+  assert.equal(first.store.getLocalFile(file.id).notes, "New notes");
+  first.store.removeLocalFile(file.id);
+  await assert.rejects(second.store.updateFileDetails(file.id, { notes: "" }), /removed/);
+  assert.equal(second.store.listLocalFiles().length, 0);
+});
+
+test("Undo after reopening a removed canonical share preserves its new UUID and metadata", async () => {
+  const { store } = browser();
+  const removed = store.rememberShare(share);
+  store.removeLocalFile(removed.id);
+  const reopened = store.rememberShare(share);
+  await store.updateFileDetails(reopened.id, { favorite: true, notes: "After reopening" });
+  const restored = store.keepBackedUpFileInList(removed);
+  assert.equal(restored.id, reopened.id);
+  assert.equal(restored.favorite, true);
+  assert.equal(restored.notes, "After reopening");
+  assert.equal(store.listLocalFiles().length, 1);
 });

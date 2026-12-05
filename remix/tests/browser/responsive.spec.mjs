@@ -1,12 +1,10 @@
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { test as base, expect } from "@playwright/test";
 import Redis from "ioredis";
 import { startApplication } from "../helpers.mjs";
 
-const remixRoot = fileURLToPath(new URL("../..", import.meta.url));
 const filename = "project-proposal-meeting-final-with-a-long-filename.pdf";
 const textTitle = "Responsive shared text";
 const test = base.extend({
@@ -43,16 +41,6 @@ async function localAssets(context, application) {
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin === origin || ["blob:", "data:"].includes(url.protocol)) return route.continue();
-    if (url.pathname.includes("/min/vs/")) {
-      const relative = url.pathname.slice(url.pathname.indexOf("/min/vs/") + 8);
-      if (!relative.split("/").includes("..")) {
-        const path = join(remixRoot, "node_modules/monaco-editor/min/vs", relative);
-        try {
-          await access(path);
-          return route.fulfill({ path, headers: { "Access-Control-Allow-Origin": "*" } });
-        } catch { /* Unknown external assets stay blocked. */ }
-      }
-    }
     return route.abort();
   });
   // Seeding local bytes does not require a remote tracker. Block announcements

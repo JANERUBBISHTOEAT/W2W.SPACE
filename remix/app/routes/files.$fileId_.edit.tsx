@@ -10,8 +10,8 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { fileIconMap, FIELD_MAX_SIZE } from "~/utils/constants";
-import { getLocalFile, keepBackedUpFileInList, putLocalFile, rememberShare, removeLocalFile, takePastedFile, useLocalFile } from "~/utils/files.local";
-import type { LocalFile, PublicShare } from "~/utils/files.local";
+import { completeFilePublication, getLocalFile, removeLocalFile, updateFileDetails, takePastedFile, useLocalFile } from "~/utils/files.local";
+import type { FileDetails, LocalFile, PublicShare } from "~/utils/files.local";
 import { seedFile } from "~/utils/webtorrent.client";
 import type { BrowserTorrent } from "~/utils/webtorrent.client";
 
@@ -30,15 +30,19 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [file, setFile] = useState<File | null>(null);
-  const [name, setName] = useState(savedFile.displayName);
-  const [notes, setNotes] = useState(savedFile.notes);
+  const [edits, setEdits] = useState<FileDetails>({});
+  const editsRef = useRef<FileDetails>({});
+  const name = edits.displayName ?? (savedFile.displayName || file?.name || "");
+  const notes = edits.notes ?? savedFile.notes;
+  const changeDetails = (patch: FileDetails) => {
+    editsRef.current = { ...editsRef.current, ...patch };
+    setEdits(editsRef.current);
+  };
   const [token, setToken] = useState<string>();
   const [torrent, setTorrent] = useState<BrowserTorrent>();
   const [error, setError] = useState<string>();
   const seedController = useRef<AbortController>();
   const mountedRef = useRef(true);
-  const nameRef = useRef(name);
-  const notesRef = useRef(notes);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -49,16 +53,7 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
     if (seedController.current) return;
     const original = getLocalFile(savedFile.id);
     if (!original) return;
-    const draftName = nameRef.current || selectedFile.name;
-    const draftNotes = notesRef.current;
-    if (!original.shareId) {
-      try {
-        putLocalFile({ ...original, displayName: draftName, notes: draftNotes });
-      } catch { return; }
-    }
     setFile(selectedFile);
-    setName(draftName);
-    nameRef.current = draftName;
     const controller = new AbortController();
     seedController.current = controller;
     const params = original.share ? new URL(original.share.magnet).searchParams : undefined;
@@ -83,21 +78,16 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
       if (mountedRef.current) setToken(result.token);
       // Publication may finish after navigation. Keep the local record,
       // but do not resurrect a draft the user explicitly removed.
-      const current = getLocalFile(savedFile.id);
-      if (current) {
-        const initialName = original.shareId ? original.displayName : draftName;
-        const initialNotes = original.shareId ? original.notes : draftNotes;
-        if (mountedRef.current && current.displayName === initialName && current.notes === initialNotes) {
-          putLocalFile({ ...current, displayName: nameRef.current, notes: notesRef.current });
-        }
-        const localFile = rememberShare(result.share, "seed", savedFile.id);
+      const localFile = await completeFilePublication(result.share, savedFile.id, editsRef.current);
+      if (localFile) {
         try {
           await saveBackup("file", result.share.id, {
-            name: readyTorrent.name, entries: [{ name: readyTorrent.name, blob: selectedFile }],
-          });
-          keepBackedUpFileInList(localFile);
+            name: readyTorrent.name, torrentFile: readyTorrent.torrentFile, entries: [{ name: readyTorrent.name, blob: selectedFile }],
+          }, () => getLocalFile(localFile.id)?.shareId === localFile.shareId);
         } catch { toast.error("The file was shared, but this browser could not save a backup."); }
-        if (mountedRef.current) navigate(`/files/${localFile.shareId || localFile.id}/?message=File+saved`);
+        if (mountedRef.current && getLocalFile(localFile.id)?.shareId === localFile.shareId) {
+          navigate(`/files/${localFile.shareId || localFile.id}/?message=File+saved`);
+        }
       }
       return result.token;
     }).finally(() => { seedController.current = undefined; });
@@ -163,14 +153,18 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
   const shareToken = token || savedFile.share?.token || "";
 
   return (
-    <Form key={savedFile.id} id="contact-form" method="post" onSubmit={(event) => {
+    <Form key={savedFile.id} id="contact-form" method="post" onSubmit={async (event) => {
       event.preventDefault();
       if ([name, notes].some((value) => new TextEncoder().encode(value).length > FIELD_MAX_SIZE)) {
         setError(`File details must each be at most ${FIELD_MAX_SIZE} bytes`);
         return;
       }
-      putLocalFile({ ...(getLocalFile(savedFile.id) || savedFile), displayName: name, notes });
-      navigate(`/files/${savedFile.shareId || savedFile.id}/?message=File+saved`);
+      try {
+        const updated = await updateFileDetails(savedFile.id, edits);
+        navigate(`/files/${updated.shareId || updated.id}/?message=File+saved`);
+      } catch (error) {
+        setError(error instanceof Error ? error.message : "Could not save file details.");
+      }
     }}>
       {error ? <output role="alert">{error}</output> : null}
       <div
@@ -204,7 +198,7 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
       </div>
       <p>
         <span>Name</span>
-        <input aria-label="Filename" name="fileName" value={name} onChange={(event) => { nameRef.current = event.target.value; setName(event.target.value); }} placeholder="Filename" type="text" />
+        <input aria-label="Filename" name="fileName" value={name} onChange={(event) => changeDetails({ displayName: event.target.value })} placeholder="Filename" type="text" />
         <input aria-label="Token" name="token" value={shareToken} placeholder="Token" type="text" disabled readOnly />
         <button id="copy-token" type="button" aria-label="Copy token" disabled={!shareToken} onClick={() => copy(shareToken)}>Copy</button>
       </p>
@@ -216,7 +210,7 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
       </div>
       <label>
         <span>Notes</span>
-        <textarea value={notes} onChange={(event) => { notesRef.current = event.target.value; setNotes(event.target.value); }} name="notes" rows={6} />
+        <textarea value={notes} onChange={(event) => changeDetails({ notes: event.target.value })} name="notes" rows={6} />
       </label>
       <input type="hidden" name="fileType" value={file?.type ?? savedFile.share?.type ?? ""} />
       <input type="hidden" name="fileSize" value={file?.size ?? savedFile.share?.size ?? 0} />
@@ -224,10 +218,11 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
         <button type="submit">Save</button>
         <button type="button" onClick={() => {
           seedController.current?.abort(new Error("Seeding cancelled."));
-          if (!savedFile.shareId) {
+          const current = getLocalFile(savedFile.id);
+          if (!current?.shareId) {
             removeLocalFile(savedFile.id);
             navigate("/?message=Aborted");
-          } else navigate(`/files/${savedFile.shareId || savedFile.id}`);
+          } else navigate(`/files/${current.shareId}`);
         }}>Cancel</button>
       </p>
     </Form>

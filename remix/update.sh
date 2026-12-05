@@ -14,6 +14,9 @@ fi
 deploy_dir=${2:-}
 [[ $deploy_dir == /* && -d $deploy_dir ]] || fail 'Provide the discovered absolute Compose directory.'
 cd "$deploy_dir"
+# The Compose files, backup and release lock all belong to this host.
+unset DOCKER_CONTEXT DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+export DOCKER_HOST=unix:///var/run/docker.sock
 for command in docker python3 flock sha256sum; do command -v "$command" >/dev/null || fail "Missing required command: $command"; done
 docker compose version >/dev/null
 state_root=${W2W_RELEASE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/w2w-releases}
@@ -422,11 +425,23 @@ printf 'Release record (retain for rollback): %s\n' "$record"
 
 # Capture and validate a consistent RDB without changing Redis configuration.
 # Authentication, if required, must already be configured securely in redis-cli.
-backup_path="/tmp/w2w-$(basename "$record").rdb"
-docker exec "$redis_container" redis-cli --rdb "$backup_path"
-docker exec "$redis_container" redis-check-rdb "$backup_path" >/dev/null
-docker cp "$redis_container:$backup_path" "$record/redis.rdb"
-docker exec "$redis_container" rm -- "$backup_path"
+(
+  backup_path="/tmp/w2w-$(basename "$record").rdb"
+  cleanup_snapshot() {
+    local result=$?
+    if ! docker exec "$redis_container" rm -f -- "$backup_path"; then
+      printf 'Could not remove temporary Redis snapshot %s.\n' "$backup_path" >&2
+      if (( result == 0 )); then result=1; fi
+    fi
+    rm -f -- "$record/redis.rdb.partial"
+    exit "$result"
+  }
+  trap cleanup_snapshot EXIT
+  docker exec "$redis_container" redis-cli --rdb "$backup_path"
+  docker exec "$redis_container" redis-check-rdb "$backup_path" >/dev/null
+  docker cp "$redis_container:$backup_path" "$record/redis.rdb.partial"
+  mv -- "$record/redis.rdb.partial" "$record/redis.rdb"
+)
 [[ -s $record/redis.rdb ]] || fail 'Redis backup is empty.'
 chmod 600 "$record/redis.rdb"
 sha256sum "$record/redis.rdb" > "$record/redis.rdb.sha256"

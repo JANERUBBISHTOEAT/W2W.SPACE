@@ -213,7 +213,7 @@ async function localFileCopy(page, id) {
   }), id);
 }
 
-test("a sent file can be reseeded after sharing expires and its local copy can be removed", async ({ browser, application }, testInfo) => {
+for (const fullHistory of [false, true]) test(`an expired sent file can be restored and removed (history full: ${fullHistory})`, async ({ browser, application }, testInfo) => {
   const tracker = await startTracker();
   const sender = await localPeerContext(browser, application, tracker);
   const redis = new Redis({ host: application.redis.host, port: application.redis.port });
@@ -231,12 +231,22 @@ test("a sent file can be reseeded after sharing expires and its local copy can b
     await expect.poll(() => redis.exists(key)).toBe(0);
     await page.close();
     page = await sender.context.newPage();
+    if (fullHistory) await page.addInitScript(() => {
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        if (key === "w2w.files.v1") throw new DOMException("Quota exceeded", "QuotaExceededError");
+        return original.call(this, key, value);
+      };
+    });
     await page.goto(application.baseURL + "/files/" + id);
+    await expect(page.getByRole("heading", { name: "Content Expired" })).toBeVisible();
+    if (fullHistory) expect(await page.evaluate(() => JSON.parse(localStorage.getItem("w2w.files.v1"))[0].status)).toBeUndefined();
     const restore = page.getByRole("button", { name: "Restore and share" });
     await expect(restore).toBeEnabled();
     await page.screenshot({ path: testInfo.outputPath("w2w-expired-file-recovery.png") });
     await restore.click();
     await expect(page.getByRole("button", { name: "Seed" })).toBeVisible();
+    await expect(page.locator(".file-title-copy[role=button]")).toBeVisible();
     expect(await redis.exists(key)).toBe(1);
     expect(await localFileCopy(page, id)).toBe(contents);
     await redis.pexpire(key, 1);
@@ -542,19 +552,36 @@ test("removing one received share revokes only its links and a new receive resto
       await seed.locator("#fileInput").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from(name) });
       const { share } = await (await published).json();
       await expect(seed.getByRole("button", { name: "Seed", exact: true })).toBeVisible();
+      if (shares.length === 1) {
+        await page.evaluate(id => {
+          const write = IDBObjectStore.prototype.put;
+          IDBObjectStore.prototype.put = function (value, key) {
+            if (key === "file:" + id && !window.allowBackupRetry) throw new DOMException("Test quota limit", "QuotaExceededError");
+            return write.call(this, value, key);
+          };
+        }, share.id);
+      }
       await input.fill(share.token);
       await input.press("Enter");
       const link = page.locator("#fileList a", { hasText: name });
       await expect(link).toBeVisible({ timeout: 45000 });
+      if (shares.length === 1) {
+        await expect(page.getByText(/browser could not save a backup/)).toBeVisible();
+        expect(await localFileCopy(page, share.id)).toBeNull();
+        await page.evaluate(() => { window.allowBackupRetry = true; });
+        await input.press("Enter");
+      }
       await expect.poll(() => localFileCopy(page, share.id)).toBe(name);
+      await expect(link).toHaveCount(1);
       shares.push({ ...share, url: await link.getAttribute("href") });
     }
 
     const [first, second] = shares;
-    await page.locator(`nav a[href="/files/${first.id}"]`).click();
-    await page.getByRole("button", { name: "Delete", exact: true }).click();
-    await page.getByRole("button", { name: "Yes, delete it!" }).click();
-    await expect(page).toHaveURL(application.baseURL + "/");
+    const deletingTab = await receiver.context.newPage();
+    await deletingTab.goto(application.baseURL + "/files/" + first.id);
+    await deletingTab.getByRole("button", { name: "Delete", exact: true }).click();
+    await deletingTab.getByRole("button", { name: "Yes, delete it!" }).click();
+    await expect(deletingTab).toHaveURL(application.baseURL + "/");
     await expect(page.locator("#fileList a")).toHaveCount(1);
     expect(await localFileCopy(page, first.id)).toBeNull();
     expect(await page.evaluate(url => fetch(url).then(() => true, () => false), first.url)).toBe(false);
@@ -576,6 +603,116 @@ test("removing one received share revokes only its links and a new receive resto
   } finally {
     await redis.quit();
     await receiver.stop();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
+test("a public file URL remains readable when the browser cannot write file history", async ({ page, application }) => {
+  const hash = "7".repeat(40);
+  const response = await page.request.post(application.baseURL + "/api/new/token", { form: {
+    intent: "acquireToken", magnet: `magnet:?xt=urn:btih:${hash}`, filename: "shared.txt", filesize: "7",
+  } });
+  expect(response.ok()).toBe(true);
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key === "w2w.files.v1") throw new DOMException("Storage full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+  });
+  await page.goto(application.baseURL + "/files/" + hash);
+  await expect(page.getByRole("heading", { name: /shared.txt/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Receive file" })).toBeEnabled();
+  await expect(page.getByText("This share is available, but this browser could not save it to your history.")).toBeVisible();
+  await expect(page.locator("nav a")).toHaveCount(0);
+});
+
+test("a recycled token cannot be copied from a previously verified file page", async ({ page, context, application }) => {
+  const hash = "8".repeat(40);
+  const result = await page.request.post(application.baseURL + "/api/new/token", { form: {
+    intent: "acquireToken", magnet: `magnet:?xt=urn:btih:${hash}`, filename: "before.txt", filesize: "8",
+  } });
+  expect(result.ok()).toBe(true);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: application.baseURL });
+  await page.goto(application.baseURL + "/files/" + hash);
+  const copy = page.locator(".file-title-copy[role=button]");
+  await expect(copy).toBeVisible();
+  await page.evaluate(() => navigator.clipboard.writeText("untouched"));
+  await page.route("**/api/files?shareId=*", route => route.fulfill({ status: 404, json: { share: null } }));
+  await copy.click();
+  await expect(page.getByText("Could not verify and copy the token. Reopen this share and try again.")).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("untouched");
+});
+
+for (const reopen of [false, true]) test(`a delayed restore cannot revive a deleted file or replace its next record (reopen: ${reopen})`, async ({ browser, application }) => {
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const redis = new Redis({ host: application.redis.host, port: application.redis.port });
+  let releaseResponse;
+  try {
+    const seed = await sender.context.newPage();
+    await seed.goto(application.baseURL + "/new");
+    await seed.getByRole("button", { name: /New File/ }).click();
+    await seed.locator("#fileInput").setInputFiles({ name: "paused.txt", mimeType: "text/plain", buffer: Buffer.from("old copy") });
+    await expect(seed).toHaveURL(/\/files\/[a-f0-9]{40}/);
+    const id = new URL(seed.url()).pathname.split("/")[2];
+    await expect.poll(() => localFileCopy(seed, id)).toBe("old copy");
+    await seed.close();
+    const key = `w2w:v2:share:file:${id}`;
+    await redis.pexpire(key, 1);
+    await expect.poll(() => redis.exists(key)).toBe(0);
+
+    const a = await sender.context.newPage();
+    const b = await sender.context.newPage();
+    const url = application.baseURL + "/files/" + id;
+    await Promise.all([a.goto(url, { waitUntil: "networkidle" }), b.goto(url, { waitUntil: "networkidle" })]);
+    const restore = a.getByRole("button", { name: "Restore and share" });
+    await expect(restore).toBeEnabled();
+    await expect(b.getByRole("button", { name: "Delete Permanently" })).toBeEnabled();
+
+    let notifyPublished;
+    const published = new Promise(resolve => { notifyPublished = resolve; });
+    const gate = new Promise(resolve => { releaseResponse = resolve; });
+    await a.route("**/api/files", async route => {
+      if (route.request().postData()?.includes("intent=publish")) {
+        const response = await route.fetch();
+        notifyPublished(response.status());
+        await gate;
+        await route.fulfill({ response });
+      } else await route.continue();
+    });
+    await restore.click();
+    expect(await published).toBe(200);
+    await b.getByRole("button", { name: "Delete Permanently" }).click();
+    await expect(b).toHaveURL(application.baseURL + "/");
+    expect(await localFileCopy(b, id)).toBeNull();
+    if (reopen) {
+      await b.goto(url);
+      await expect(b.locator(".file-title-copy[role=button]")).toBeVisible();
+      await b.getByRole("button", { name: "Add to favorites" }).click();
+      await expect(b.getByRole("button", { name: "Remove from favorites" })).toBeVisible();
+      await b.evaluate(id => new Promise((resolve, reject) => {
+        const open = indexedDB.open("w2w.share-backups.v1");
+        open.onsuccess = () => {
+          const tx = open.result.transaction("copies", "readwrite");
+          tx.objectStore("copies").put({ name: "replacement", entries: [{ name: "replacement", blob: new Blob(["replacement copy"]) }] }, "file:" + id);
+          tx.oncomplete = () => { open.result.close(); resolve(); };
+          tx.onabort = () => reject(tx.error);
+        };
+        open.onerror = () => reject(open.error);
+      }), id);
+    }
+    const history = () => b.evaluate(() => JSON.parse(localStorage.getItem("w2w.files.v1") || "[]")
+      .map(({ id, shareId, favorite }) => ({ id, shareId, favorite })));
+    const expected = await history();
+    releaseResponse();
+    await expect(a.getByText("The browser record changed while restoring.")).toBeVisible();
+    expect(await history()).toEqual(expected);
+    expect(await localFileCopy(b, id)).toBe(reopen ? "replacement copy" : null);
+  } finally {
+    releaseResponse?.();
+    await redis.quit();
     await sender.stop();
     await tracker.stop();
   }

@@ -22,7 +22,7 @@ export type FileShare = SharedRecord & {
   size: number;
   type: string;
 };
-export type TextShare = SharedRecord & { content: string; contentVersion?: string; title?: string; language?: TextLanguage; draft?: true };
+export type TextShare = SharedRecord & { content: string; contentVersion?: string; revision?: number; title?: string; language?: TextLanguage; draft?: true };
 export type FileMetadata = { magnet: string; filename?: string; size?: number; type?: string };
 
 export class ShareValidationError extends Error {}
@@ -65,6 +65,12 @@ function recordKey(kind: ShareKind, id: string) { return `${PREFIX}share:${kind}
 // lookup, edit and renewal atomic, so a stale request cannot resurrect expiry.
 const renewLua = `
 local timestampPrefix = '{"lastAccessedAt":"'
+local function readHeader(key)
+  local header = redis.call('GETRANGE', key, 0, 127)
+  local stamp, token = string.match(header, '^{"lastAccessedAt":"([%dT:%.Z%-]+)","token":"(%d+)",')
+  if stamp and #stamp == 24 then return stamp, token end
+  return nil, nil
+end
 local function expiresAt()
   local now = redis.call('TIME')
   return tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000) + tonumber(ARGV[1])
@@ -78,7 +84,13 @@ local function renew(key, record)
   -- header. Only these two ASCII fields have a prescribed byte layout.
   record.lastAccessedAt = nil
   record.token = nil
-  local encoded = timestampPrefix .. lastAccess .. '","token":"' .. token .. '",' .. string.sub(cjson.encode(record), 2)
+  local header = timestampPrefix .. lastAccess .. '","token":"' .. token .. '",'
+  if record.size ~= nil then
+    -- cjson's 14-digit precision would round accepted safe integer byte sizes.
+    header = header .. '"size":' .. string.format('%.0f', record.size) .. ','
+    record.size = nil
+  end
+  local encoded = header .. string.sub(cjson.encode(record), 2)
   redis.call('SET', key, encoded)
   redis.call('PEXPIREAT', key, expires)
   local tokenKey = ARGV[3] .. 'token:' .. token
@@ -87,16 +99,36 @@ local function renew(key, record)
   return encoded
 end
 `;
-const publishLua = renewLua + `
-local existing = redis.call('GET', KEYS[1])
-if existing then return renew(KEYS[1], cjson.decode(existing)) end
-if redis.call('EXISTS', KEYS[2]) == 1 then return false end
-return renew(KEYS[1], cjson.decode(ARGV[5]))
+// Preserve immutable metadata on repeat publication. Its former code may
+// already belong to a different live record after independent key eviction.
+const existingPublicationLua = renewLua + `
+local function existingPublication()
+  local raw = redis.call('GET', KEYS[1])
+  if not raw then return nil, nil end
+  local record = cjson.decode(raw)
+  local owner = redis.call('GET', ARGV[3] .. 'token:' .. record.token)
+  if owner then
+    local mapping = cjson.decode(owner)
+    if mapping.id ~= record.id or mapping.kind ~= ARGV[4] then return record, nil end
+  end
+  return record, renew(KEYS[1], record)
+end
 `;
-const recycleLua = renewLua + `
-local existing = redis.call('GET', KEYS[1])
-if existing then return renew(KEYS[1], cjson.decode(existing)) end
-local record = cjson.decode(ARGV[5])
+const publishLua = existingPublicationLua + `
+local existing, renewed = existingPublication()
+if renewed then return renewed end
+if redis.call('EXISTS', KEYS[2]) == 1 then return false end
+local proposed = cjson.decode(ARGV[5])
+if existing then
+  existing.token = proposed.token
+  return renew(KEYS[1], existing)
+end
+return renew(KEYS[1], proposed)
+`;
+const recycleLua = existingPublicationLua + `
+local existing, renewed = existingPublication()
+if renewed then return renewed end
+local record = existing or cjson.decode(ARGV[5])
 -- A candidate may have expired while the caller was finding the oldest Share.
 for _, token in ipairs(cjson.decode(ARGV[6])) do
   if redis.call('EXISTS', ARGV[3] .. 'token:' .. token) == 0 then
@@ -105,18 +137,20 @@ for _, token in ipairs(cjson.decode(ARGV[6])) do
   end
 end
 if #KEYS < 3 then return false end
-local raw = redis.call('GET', KEYS[2])
 local alias = redis.call('GET', KEYS[3])
-if not raw or not alias then return false end
-local oldest = cjson.decode(raw)
+if not alias then return false end
 local mapping = cjson.decode(alias)
-if oldest.lastAccessedAt ~= ARGV[7]
-  or KEYS[3] ~= ARGV[3] .. 'token:' .. oldest.token
-  or mapping.id ~= oldest.id
-  or KEYS[2] ~= ARGV[3] .. 'share:' .. mapping.kind .. ':' .. mapping.id then
-  return false
+if KEYS[2] ~= ARGV[3] .. 'share:' .. mapping.kind .. ':' .. mapping.id then return false end
+local stamp, token = readHeader(KEYS[2])
+if not token then
+  local raw = redis.call('GET', KEYS[2])
+  if not raw then return false end
+  local legacy = cjson.decode(raw)
+  if legacy.id ~= mapping.id then return false end
+  stamp, token = legacy.lastAccessedAt, legacy.token
 end
-record.token = oldest.token
+if stamp ~= ARGV[7] or KEYS[3] ~= ARGV[3] .. 'token:' .. token then return false end
+record.token = token
 redis.call('DEL', KEYS[2], KEYS[3])
 return renew(KEYS[1], record)
 `;
@@ -129,10 +163,8 @@ local function aliasMatches(token)
 end
 local mode = ARGV[5]
 if mode ~= 'edit' then
-  local header = redis.call('GETRANGE', KEYS[1], 0, 127)
-  if header == '' then return false end
-  local stamp, token = string.match(header, '^{"lastAccessedAt":"([%dT:%.Z%-]+)","token":"(%d+)",')
-  if token and #stamp == 24 then
+  local stamp, token = readHeader(KEYS[1])
+  if token then
     if (ARGV[7] ~= '' and token ~= ARGV[7]) or not aliasMatches(token) then return false end
     if mode == 'inspect' then return 1 end
     local expires = expiresAt()
@@ -167,6 +199,9 @@ if mode == 'edit' then
     if patch.title == '' then record.title = nil else record.title = patch.title end
   end
   if patch.language then record.language = patch.language end
+  -- Body, filename and language belong to a single backup snapshot. Redis
+  -- orders all successful saves, including those from different clients.
+  record.revision = (record.revision or 0) + 1
   record.draft = nil
 end
 local encoded = renew(KEYS[1], record)
@@ -202,20 +237,36 @@ async function findOldestShare(): Promise<OldestShare | null> {
     const [next, keys] = await redis.scan(cursor, "MATCH", `${PREFIX}share:*`, "COUNT", 256);
     cursor = next;
     if (!keys.length) continue;
-    // Text records may be 10 MB; bound each fetch independently of SCAN COUNT.
-    for (let offset = 0; offset < keys.length; offset += 8) {
-      const batch = keys.slice(offset, offset + 8);
-      const records = await redis.mget(...batch);
-      const candidates = records.flatMap((raw, index) => {
-        if (!raw) return [];
-        const record = JSON.parse(raw) as SharedRecord;
+    // Inspect only the bounded header of current records, even when the
+    // database contains many large texts. Fetch legacy JSON one at a time.
+    for (let offset = 0; offset < keys.length; offset += 128) {
+      const batch = keys.slice(offset, offset + 128);
+      const headers = redis.pipeline();
+      for (const key of batch) headers.getrange(key, 0, 127);
+      const results = await headers.exec();
+      if (!results || results.length !== batch.length) throw new Error("Unable to inspect share headers");
+      const candidates = [];
+      for (const [index, [error, raw]] of results.entries()) {
+        if (error) throw error;
+        if (!raw || typeof raw !== "string") continue;
         const key = batch[index];
-        const kind = key.slice(`${PREFIX}share:`.length).split(":")[0];
-        const time = Date.parse(record.lastAccessedAt);
-        if ((kind !== "file" && kind !== "text") || key !== recordKey(kind, record.id)
-          || !/^\d{1,6}$/.test(record.token) || !Number.isFinite(time)) return [];
-        return [{ key, kind, id: record.id, token: record.token, lastAccessedAt: record.lastAccessedAt, time }];
-      });
+        const match = /^(file|text):([^:]+)$/.exec(key.slice(`${PREFIX}share:`.length));
+        if (!match) continue;
+        const [, kind, id] = match;
+        const header = /^{"lastAccessedAt":"([\dT:.Z-]{24})","token":"(\d{1,6})",/.exec(raw);
+        let lastAccessedAt, token;
+        if (header) {
+          [, lastAccessedAt, token] = header;
+        } else {
+          const value = await redis.get(key);
+          if (!value) continue;
+          const legacy = JSON.parse(value) as SharedRecord;
+          if (legacy.id !== id || !/^\d{1,6}$/.test(legacy.token)) continue;
+          ({ lastAccessedAt, token } = legacy);
+        }
+        const time = Date.parse(lastAccessedAt);
+        if (Number.isFinite(time)) candidates.push({ key, kind, id, token, lastAccessedAt, time });
+      }
       if (!candidates.length) continue;
       const aliases = await redis.mget(...candidates.map(({ token }) => `${PREFIX}token:${token}`));
       candidates.forEach((candidate, index) => {
@@ -281,7 +332,7 @@ export async function getFileShares(ids: string[]): Promise<(FileShare | null)[]
   return records.map(raw => raw === null ? null : JSON.parse(raw) as FileShare);
 }
 export function getShare(id: string) { return read<FileShare>("file", id, false); }
-export function accessShare(id: string) { return read<FileShare>("file", id, true); }
+export function accessShare(id: string, expectedToken?: string) { return read<FileShare>("file", id, true, expectedToken); }
 export function createTextShare(content = "# Welcome to Text Editor\n\nStart typing...", options: { draft?: boolean; title?: string; language?: TextLanguage } = {}) {
   checkedString(content, "text content", TEXT_MAX_SIZE);
   const title = checkedTextTitle(options.title);

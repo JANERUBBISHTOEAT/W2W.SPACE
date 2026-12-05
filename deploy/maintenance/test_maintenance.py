@@ -273,6 +273,20 @@ http.createServer((req,res)=>{
 
     def run_checks(self):
         tool = self.module.Maintenance(self.args)
+        # Exercise the pinned docker-gen YAML parser with declarations that have no VIRTUAL_HOST.
+        for host, allowed in [("unrelated.test", True), (HOST, False)]:
+            multiport = self.docker("run", "-d", "--pull", "never", *self.labels,
+                                    "--network", self.network, "--no-healthcheck", "--expose", "3000",
+                                    "-e", 'VIRTUAL_HOST_MULTIPORTS="' + host + '": {"/api": {port: 3000}}',
+                                    "--entrypoint", "sleep", self.app_image, "600")
+            try:
+                result = self.tool("inspect", success=allowed)
+                if not allowed:
+                    assert "multiport declaration" in result
+                assert not tool.state.exists() and not tool.hook.exists()
+            finally:
+                self.docker("rm", "-f", multiport)
+        self.record_check("only multiport declarations for the target host block maintenance")
         # Existing operator files are refused, never silently overwritten.
         sentinel = b"# existing operator hook\n"
         tool.hook.write_bytes(sentinel)

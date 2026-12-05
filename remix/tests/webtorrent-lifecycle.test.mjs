@@ -89,6 +89,15 @@ class FakeClient extends EventEmitter {
   }
 }
 
+function streamText(value) {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(value));
+      controller.close();
+    },
+  });
+}
+
 function fixture(client = new FakeClient()) {
   const toastCalls = [];
   const downloads = [];
@@ -105,6 +114,7 @@ function fixture(client = new FakeClient()) {
       (...args) => toastCalls.push({ kind, args }),
     ])),
     URLSearchParams,
+    Blob,
     Worker: class {
       postMessage({ files }) { queueMicrotask(() => this.onmessage({ data: { hash: files[0].hash } })); }
       terminate() {}
@@ -180,7 +190,7 @@ test("completion changes download to seeding and saves each file only once", asy
   let blobReads = 0;
   client.nextTorrent.files = [{
     name: "example.txt",
-    async blob() { blobReads++; return new Blob(["example"]); },
+    stream() { blobReads++; return streamText("example"); },
   }];
   const torrent = await api.receiveFile(magnet);
   assert.equal(api.getTransferSnapshot().downloading, 1);
@@ -199,6 +209,31 @@ test("completion changes download to seeding and saves each file only once", asy
   assert.deepEqual(downloads, [{ href: "blob:test-1", name: "example.txt" }]);
   assert.equal(api.getTransferSnapshot().files.length, 1);
   assert.equal(toastCalls.filter((call) => call.kind === "success").length, 1);
+});
+
+test("multi-batch export preserves bytes and MIME type using the torrent stream", async () => {
+  const { api, client, blobURLs } = fixture();
+  const chunk = new Uint8Array(1024 * 1024).fill(42);
+  client.nextTorrent.files = [{
+    name: "large.bin", type: "application/octet-stream",
+    stream() {
+      let index = 0;
+      return new ReadableStream({
+        pull(controller) {
+          if (index++ < 9) controller.enqueue(chunk);
+          else controller.close();
+        },
+      });
+    },
+  }];
+  const torrent = await api.receiveFile(magnet);
+  torrent.done = true;
+  torrent.emit("done");
+  await setImmediate();
+  const blob = blobURLs[0].blob;
+  assert.equal(blob.size, chunk.byteLength * 9);
+  assert.equal(blob.type, "application/octet-stream");
+  assert.deepEqual(new Uint8Array(await blob.slice(-4).arrayBuffer()), new Uint8Array([42, 42, 42, 42]));
 });
 
 test("a client-level error does not hide torrents that remain active", async () => {
@@ -316,13 +351,13 @@ test("retrying a failed save keeps successful files and retries only missing fil
   let successfulReads = 0;
   let retriedReads = 0;
   client.nextTorrent.files = [
-    { name: "first.txt", async blob() { successfulReads++; return new Blob(["first"]); } },
+    { name: "first.txt", stream() { successfulReads++; return streamText("first"); } },
     {
       name: "second.txt",
-      async blob() {
+      stream() {
         retriedReads++;
         if (retriedReads === 1) throw new Error("Temporary save failure");
-        return new Blob(["second"]);
+        return streamText("second");
       },
     },
   ];
@@ -343,19 +378,18 @@ test("retrying a failed save keeps successful files and retries only missing fil
 
 test("forgetting an active receive prevents its late blob read from recreating links", async () => {
   const { api, client, downloads, blobURLs, revokedURLs } = fixture();
-  let release;
-  const firstBlob = new Promise(resolve => { release = resolve; });
+  let cancelled = false;
   let reads = 0;
   client.nextTorrent.files = [{
     name: "example.txt",
-    blob: () => ++reads === 1 ? firstBlob : Promise.resolve(new Blob(["example"])),
+    stream: () => ++reads === 1 ? new ReadableStream({ cancel() { cancelled = true; } }) : streamText("example"),
   }];
   const torrent = await api.receiveFile(magnet);
   torrent.done = true;
   torrent.emit("done");
   await api.forgetReceivedFile(hash);
   await api.receiveFile(magnet);
-  release(new Blob(["obsolete"]));
+  assert.equal(cancelled, true);
   await setImmediate();
   assert.equal(reads, 2);
   assert.equal(downloads.length, 1);
@@ -366,4 +400,24 @@ test("forgetting an active receive prevents its late blob read from recreating l
   assert.deepEqual(revokedURLs, [blobURLs[0].url]);
   assert.equal(api.getTransferSnapshot().files.length, 0);
   assert.equal(torrent.destroyed, false);
+});
+
+test("an authenticated original torrent loads local streams without creating new metainfo", async () => {
+  const { api, client } = fixture();
+  const metainfo = new Uint8Array([1, 2, 3]);
+  const torrent = client.nextTorrent;
+  const file = Object.assign(new File(["local bytes"], "example.txt"), { hash });
+  client.add = (input, options, onReady) => {
+    assert.equal(input, metainfo);
+    assert.equal(options.deselect, true);
+    queueMicrotask(() => { torrent.ready = true; onReady(torrent); });
+    return torrent;
+  };
+  torrent.load = async ([stream], done) => {
+    assert.equal(await new Response(stream).text(), "local bytes");
+    torrent.done = true;
+    done();
+  };
+  assert.equal(await api.seedFile(file, file.name, { expectedInfoHash: hash, torrentFile: metainfo }), torrent);
+  assert.equal(client.seedCalls.length, 0);
 });

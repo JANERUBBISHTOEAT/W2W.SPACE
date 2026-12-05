@@ -3,6 +3,7 @@ import { fileURLToPath } from "url";
 import { defineConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 import { config } from "dotenv";
+import { monacoAssetPath, monacoAssets } from "./monaco-assets.mjs";
 
 config();
 const isProduction = process.env.NODE_ENV === "production";
@@ -14,6 +15,12 @@ export default defineConfig({
       }
     : {},
   plugins: [
+    {
+      name: "serve-monaco",
+      configureServer(server) {
+        server.middlewares.use(monacoAssetPath, monacoAssets);
+      },
+    },
     reactRouter(),
     tsconfigPaths(),
   ],

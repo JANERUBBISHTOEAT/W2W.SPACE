@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createRequestHandler } from "@react-router/express";
 import express from "express";
 import proxyaddr from "proxy-addr";
+import { monacoAssetPath, monacoAssets } from "./monaco-assets.mjs";
 
 process.env.NODE_ENV ??= "production";
 
@@ -70,6 +71,7 @@ app.use((request, response, next) => {
   next();
 });
 
+app.use(monacoAssetPath, monacoAssets);
 app.use("/assets", express.static(fileURLToPath(new URL("./build/client/assets/", import.meta.url)), {
   immutable: true,
   maxAge: "1y",

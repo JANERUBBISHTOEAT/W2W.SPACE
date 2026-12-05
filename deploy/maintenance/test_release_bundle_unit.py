@@ -708,6 +708,11 @@ print('{"status":"released","public_health":"ok"}')
 raise SystemExit(int(os.environ['W2W_BUNDLE_TEST_SSH_EXIT']))
 ''')
         fake_ssh.chmod(0o755)
+        gh = self.bin / "gh"
+        gh.write_text("#!/bin/sh\n"
+                      'test "$*" = "api repos/example/w2w/git/ref/heads/main --jq .object.sha" || exit 88\n'
+                      'echo "$W2W_TEST_MAIN_SHA"\nexit "$W2W_TEST_GH_EXIT"\n')
+        gh.chmod(0o755)
         for name in ("curl", "docker"):
             path = self.bin / name
             path.write_text('#!/bin/sh\nprintf "unexpected endpoint/app command\\n" >> "$W2W_BUNDLE_TEST_FORBIDDEN_LOG"\nexit 99\n')
@@ -715,7 +720,8 @@ raise SystemExit(int(os.environ['W2W_BUNDLE_TEST_SSH_EXIT']))
         self.ssh_log = self.directory / "ssh.jsonl"
         self.forbidden_log = self.directory / "forbidden.log"
 
-    def run_transport(self, returncode, *, health_url="https://uncontacted.invalid/health", compose_dir=None):
+    def run_transport(self, returncode, *, health_url="https://uncontacted.invalid/health", compose_dir=None,
+                      main_sha=None, gh_exit=0):
         body = '''
 source "$1" help >/dev/null
 repo_dir=$2
@@ -731,6 +737,10 @@ run_bundle_remote
                            W2W_BUNDLE_TEST_SSH_LOG=str(self.ssh_log),
                            W2W_BUNDLE_TEST_FORBIDDEN_LOG=str(self.forbidden_log),
                            W2W_BUNDLE_TEST_SSH_EXIT=str(returncode))
+        environment.pop("GITHUB_ACTIONS", None)
+        if main_sha is not None:
+            environment.update(GITHUB_ACTIONS="true", GITHUB_REPOSITORY="example/w2w",
+                               W2W_TEST_MAIN_SHA=main_sha, W2W_TEST_GH_EXIT=str(gh_exit))
         return subprocess.run(["bash", "-c", body, "fixture-transport", str(HERE.parents[1] / "deploy-auto.sh"),
                                str(self.repo), self.revision, str(compose_dir or self.directory / "compose path with spaces"), health_url],
                               env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
@@ -745,6 +755,24 @@ run_bundle_remote
         self.assertLessEqual(attempts[0]["archive_bytes"], 1_048_576)
         self.assertFalse(self.forbidden_log.exists(), "Transport must not independently curl, roll back or call Docker")
         return attempts[0]
+
+    def test_superseded_actions_run_skips_ssh(self):
+        result = self.run_transport(0, main_sha="f" * 40)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Skipping superseded release", result.stdout)
+        self.assertFalse(self.ssh_log.exists())
+
+    def test_actions_run_at_current_main_sends_once(self):
+        result = self.run_transport(0, main_sha=self.revision)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_one_bounded_send()
+
+    def test_main_lookup_error_or_invalid_response_prevents_ssh(self):
+        for revision, code in [(self.revision, 1), ("", 0)]:
+            with self.subTest(revision=revision, code=code):
+                result = self.run_transport(0, main_sha=revision, gh_exit=code)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.ssh_log.exists())
 
     def test_ssh_255_with_success_stdout_stays_uncertain_without_resending(self):
         result = self.run_transport(255)

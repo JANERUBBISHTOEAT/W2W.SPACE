@@ -1,0 +1,47 @@
+name: Maintenance proxy rehearsal
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - deploy/maintenance/maintenance.py
+      - deploy/maintenance/test_maintenance.py
+
+permissions:
+  contents: read
+
+jobs:
+  proxy-rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      APP_FIXTURE_IMAGE: node:24.22.1-bookworm-slim
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Pull the pinned proxy and the Node fixture
+        working-directory: deploy/maintenance
+        run: |
+          set -euo pipefail
+          proxy_image=$(python3 -c 'from maintenance import IMAGE; print(IMAGE)')
+          docker pull --platform linux/amd64 "$proxy_image"
+          docker pull --platform linux/amd64 "$APP_FIXTURE_IMAGE"
+
+      - name: Exercise maintenance routing and recovery
+        run: |
+          python3 deploy/maintenance/test_maintenance.py \
+            --app-image "$APP_FIXTURE_IMAGE" \
+            --evidence-dir "$RUNNER_TEMP/w2w-maintenance-test"
+
+      - name: Upload the rehearsal result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maintenance-proxy-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/w2w-maintenance-test/run-*/results.json
+            ${{ runner.temp }}/w2w-maintenance-test/run-*/traceback.txt
+          if-no-files-found: ignore
+          retention-days: 7

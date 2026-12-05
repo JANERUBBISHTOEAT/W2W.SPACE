@@ -1,11 +1,9 @@
-import { access } from "node:fs/promises";
-import { join } from "node:path";
+import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { test as base, expect } from "@playwright/test";
 import Redis from "ioredis";
 import { startApplication } from "../helpers.mjs";
 
-const remixRoot = fileURLToPath(new URL("../..", import.meta.url));
 const historyKey = "w2w.texts.v1";
 const test = base.extend({
   application: [async ({ browserName }, use) => {
@@ -24,16 +22,6 @@ async function localEditorAssets(context, application) {
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin === origin || ["blob:", "data:"].includes(url.protocol)) return route.continue();
-    if (url.pathname.includes("/min/vs/")) {
-      const relative = url.pathname.slice(url.pathname.indexOf("/min/vs/") + 8);
-      if (!relative.split("/").includes("..")) {
-        const path = join(remixRoot, "node_modules/monaco-editor/min/vs", relative);
-        try {
-          await access(path);
-          return route.fulfill({ path, headers: { "Access-Control-Allow-Origin": "*" } });
-        } catch { /* Other external resources remain blocked. */ }
-      }
-    }
     return route.abort();
   });
 }
@@ -62,6 +50,40 @@ async function setContent(page, content) {
 
 async function history(page) {
   return page.evaluate(key => JSON.parse(localStorage.getItem(key) || "[]"), historyKey);
+}
+
+async function storedTextBackup(page, id) {
+  return page.evaluate(key => new Promise((resolve, reject) => {
+    const db = indexedDB.open("w2w.share-backups.v1", 1);
+    db.onupgradeneeded = () => db.result.createObjectStore("copies");
+    db.onerror = () => reject(db.error);
+    db.onsuccess = () => {
+      const tx = db.result.transaction("copies");
+      const row = tx.objectStore("copies").get(`text-copy:${key}`);
+      tx.oncomplete = () => { db.result.close(); resolve(row.result); };
+      tx.onabort = () => { db.result.close(); reject(tx.error); };
+    };
+  }), id);
+}
+
+async function delayFirstBackupOpen(page) {
+  await page.addInitScript(() => {
+    const open = indexedDB.open.bind(indexedDB);
+    let hooked = false;
+    IDBFactory.prototype.open = (...args) => {
+      const request = open(...args);
+      if (hooked || args[0] !== "w2w.share-backups.v1") return request;
+      hooked = true;
+      return new Proxy(request, {
+        get(target, key) { return Reflect.get(target, key, target); },
+        set(target, key, value) {
+          if (key === "onsuccess") target.onsuccess = () => { window.runWriteback = () => value.call(target); };
+          else target[key] = value;
+          return true;
+        },
+      });
+    };
+  });
 }
 
 const textLink = (page, text) => page.locator(`#sidebar nav a[href="${text.path}"]`);
@@ -157,7 +179,10 @@ test("the standalone editor keeps its contents only in the current view", async 
   });
   await page.goto(application.baseURL + "/text-editor");
   await editorReady(page);
+  await setContent(page, marker + "\nsecond line\n");
+  await expect(page.locator("#text-editor-footer")).toContainText("Lines: 3");
   await setContent(page, marker);
+  await expect(page.locator("#text-editor-footer")).toContainText("Lines: 1");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].focus());
   await page.keyboard.press("Control+a");
@@ -455,6 +480,9 @@ test("an expired saved text is restored in a new share after browser reload", as
   await page.getByRole("option", { name: "JavaScript", exact: true }).click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(textLink(page, text)).toContainText("A recoverable note");
+  await expect.poll(() => storedTextBackup(page, text.id)).toMatchObject({
+    content: "const backup = 'local';", title: "A recoverable note", language: "javascript",
+  });
   await expect(page).toHaveTitle("A recoverable note");
   const key = `w2w:v2:share:text:${text.id}`;
   await redis.pexpire(key, 1);
@@ -478,6 +506,7 @@ test("an expired saved text is restored in a new share after browser reload", as
   expect(JSON.parse(await redis.get(`w2w:v2:share:text:${restored.id}`))).toMatchObject({
     title: "A recoverable note", content: "const backup = 'local';", language: "javascript",
   });
+  await expect.poll(() => storedTextBackup(page, restored.id)).toMatchObject({ content: "const backup = 'local';" });
   await redis.pexpire(`w2w:v2:share:text:${restored.id}`, 1);
   await expect.poll(() => redis.exists(`w2w:v2:share:text:${restored.id}`)).toBe(0);
   await page.reload();
@@ -486,16 +515,7 @@ test("an expired saved text is restored in a new share after browser reload", as
   await expect(page).toHaveURL(application.baseURL + "/");
   expect(await history(page)).toEqual([]);
   await expect(page).toHaveTitle("W2W");
-  const stored = await page.evaluate(async (id) => await new Promise((resolve, reject) => {
-    const db = indexedDB.open("w2w.share-backups.v1");
-    db.onerror = () => reject(db.error);
-    db.onsuccess = () => {
-      const r = db.result.transaction("copies").objectStore("copies").get(`text:${id}`);
-      r.onsuccess = () => { db.result.close(); resolve(r.result); };
-      r.onerror = () => reject(r.error);
-    };
-  }), restored.id);
-  expect(stored).toBeUndefined();
+  expect(await storedTextBackup(page, restored.id)).toBeUndefined();
 });
 
 test("save notifications do not stack and their body, close button and copy action work", async ({ page, context, application, redis }, testInfo) => {
@@ -529,23 +549,7 @@ test("an already-started text backup restores only its local sidebar entry after
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
   const B = await context.newPage();
-  await B.addInitScript(() => {
-    const open = indexedDB.open.bind(indexedDB);
-    let hooked = false;
-    IDBFactory.prototype.open = (...args) => {
-      const request = open(...args);
-      if (hooked || args[0] !== "w2w.share-backups.v1") return request;
-      hooked = true;
-      return new Proxy(request, {
-        get(target, key) { return Reflect.get(target, key, target); },
-        set(target, key, value) {
-          if (key === "onsuccess") target.onsuccess = () => { window.runWriteback = () => value.call(target); };
-          else target[key] = value;
-          return true;
-        },
-      });
-    };
-  });
+  await delayFirstBackupOpen(B);
   await B.goto(application.baseURL + text.path);
   await B.waitForFunction(() => typeof window.runWriteback === "function");
   await page.getByRole("button", { name: "Delete", exact: true }).click();
@@ -557,4 +561,101 @@ test("an already-started text backup restores only its local sidebar entry after
   await expect(textLink(B, text)).toHaveCount(1);
   expect((await history(B)).filter(entry => entry.id === text.id)).toHaveLength(1);
   expect(JSON.parse(await redis.get(key))).toMatchObject({ content: "Writeback content" });
+});
+
+test("a legacy backup stays readable and an older writer cannot replace the current revision", async ({ page, application }) => {
+  await page.goto(application.baseURL + "/");
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL("../../app/utils/share-backups.ts", import.meta.url))],
+    bundle: true, platform: "browser", globalName: "backups", write: false,
+  });
+  await page.addScriptTag({ content: outputFiles[0].text });
+  const result = await page.evaluate(async () => {
+    const id = "ordered-test";
+    const legacyWrite = async (content) => {
+      const open = indexedDB.open("w2w.share-backups.v1", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("copies");
+      await new Promise((resolve, reject) => { open.onsuccess = resolve; open.onerror = reject; });
+      const tx = open.result.transaction("copies", "readwrite");
+      tx.objectStore("copies").put({ content }, `text:${id}`);
+      await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = reject; });
+      open.result.close();
+    };
+    await legacyWrite("legacy");
+    const legacy = await window.backups.getBackup("text", id);
+    await window.backups.saveTextBackup(id, { content: "updated" }, 2);
+    await window.backups.saveTextBackup(id, { content: "updated", title: "New name", language: "python" }, 3);
+    await window.backups.saveTextBackup(id, { content: "delayed" }, 1);
+    await legacyWrite("delayed older client");
+    return { legacy, latest: await window.backups.getBackup("text", id) };
+  });
+  expect(result.legacy).toEqual({ content: "legacy" });
+  expect(result.latest).toEqual({ content: "updated", title: "New name", language: "python", revision: 3 });
+});
+
+test("restore opens the published link even when browser history is full", async ({ page, application, redis }) => {
+  const text = await createText(page, application);
+  await setContent(page, "Keep my restored words");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(textLink(page, text)).toContainText("Keep my restored words");
+  await expect.poll(() => storedTextBackup(page, text.id)).toMatchObject({ content: "Keep my restored words" });
+  await redis.del(`w2w:v2:share:text:${text.id}`, `w2w:v2:token:${text.token}`);
+  await page.reload();
+  const restore = page.getByRole("button", { name: "Restore and share" });
+  await expect(restore).toBeEnabled();
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "w2w.texts.v1") throw new DOMException("Storage full", "QuotaExceededError");
+      return write.call(this, key, value);
+    };
+  });
+  const publications = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === "/api/new/text") publications.push(req);
+  });
+  await restore.click();
+  await expect(page).not.toHaveURL(application.baseURL + text.path);
+  await editorReady(page);
+  const restoredId = new URL(page.url()).pathname.split("/").pop();
+  expect(JSON.parse(await redis.get(`w2w:v2:share:text:${restoredId}`)).content).toBe("Keep my restored words");
+  expect(publications).toHaveLength(1);
+  await expect(textLink(page, text)).toHaveCount(1);
+});
+
+test("a focused expired page can recover a late backup even without a history entry", async ({ page, context, application, redis }) => {
+  const created = await page.request.post(application.baseURL + "/api/new/text", { data: {
+    intent: "restore", content: "Late committed backup", title: "Late backup",
+  } });
+  expect(created.status()).toBe(201);
+  const { id, token } = await created.json();
+  const url = application.baseURL + "/texts/" + id;
+  const writer = await context.newPage();
+  await delayFirstBackupOpen(writer);
+  await writer.addInitScript(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "w2w.texts.v1") throw new DOMException("Storage full", "QuotaExceededError");
+      return write.call(this, key, value);
+    };
+  });
+  await writer.goto(url);
+  await writer.waitForFunction(() => typeof window.runWriteback === "function");
+  expect(await history(writer)).toEqual([]);
+  await redis.del(`w2w:v2:share:text:${id}`, `w2w:v2:token:${token}`);
+  await page.goto(url);
+  await page.bringToFront();
+  await expect(page.getByText("No local copy in this browser.")).toBeVisible();
+  const restore = page.getByRole("button", { name: "Restore and share" });
+  await expect(restore).toHaveCount(0);
+
+  await writer.evaluate(() => window.runWriteback());
+  await expect(restore).toBeEnabled();
+  expect(await history(page)).toEqual([]);
+  await page.reload();
+  await expect(restore).toBeEnabled();
+  await restore.click();
+  await expect(page).not.toHaveURL(url);
+  await editorReady(page);
+  expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe("Late committed backup");
 });

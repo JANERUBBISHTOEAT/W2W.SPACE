@@ -57,6 +57,15 @@ test("successful save summaries retain metadata only and repeated saves update o
   assert.equal(records.size, 1);
 });
 
+test("an older loader cannot roll a title back after a remote metadata edit", () => {
+  const { store } = browser();
+  store.rememberText(text);
+  store.rememberText({ ...text, title: "Latest", revision: 7 });
+  store.rememberText({ ...text, title: "Delayed", revision: 6 });
+  store.rememberText(text);
+  assert.equal(store.getLocalText(text.id).title, "Latest");
+});
+
 test("text history belongs to its browser and reads do not add entries", () => {
   const first = browser().store;
   const second = browser().store;
@@ -109,4 +118,19 @@ test("storage failures are visible and cannot look like a saved history entry", 
   assert.equal(notifications.length, 1);
   assert.equal(store.listLocalTexts().length, 0);
   assert.equal(updates.length, 1, "no change event follows a failed write");
+});
+
+test("text titles use the first nonblank line and preserve custom names for large documents", async () => {
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL("../app/utils/text-title.ts", import.meta.url))],
+    bundle: true, write: false, format: "cjs",
+  });
+  const module = { exports: {} };
+  runInNewContext(bundle.outputFiles[0].text, { module, exports: module.exports });
+  const { getTextTitle } = module.exports;
+  assert.equal(getTextTitle({ content: " \n\t\r\n## Name \r\n" + "10,20\n".repeat(100_000) }), "Name");
+  assert.equal(getTextTitle({ content: "   # Indented header" }), "# Indented header");
+  assert.equal(getTextTitle({ content: "###\nLater title" }), "Untitled Text");
+  assert.equal(getTextTitle({ content: "a".repeat(90) }).length, 80);
+  assert.equal(getTextTitle({ content: "First line", title: "Manual title" }), "Manual title");
 });

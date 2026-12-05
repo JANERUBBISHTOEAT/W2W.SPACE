@@ -122,7 +122,18 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal(received.fileId, hash);
     assert.equal(received.magnet, created.magnet);
     response = await second(`/token/${created.token}`);
-    assert.equal(response.headers.get("location"), `/?token=${created.token}`);
+    assert.equal(response.headers.get("location"), `/?token=${created.token}&shareId=${hash}`);
+    const different = await (await second("/api/new/token", {
+      intent: "acquireToken", magnet: `magnet:?xt=urn:btih:${"b".repeat(40)}`, filename: "other.txt", filesize: "9",
+    })).json();
+    const wrongTarget = await second("/api/new/token", {
+      intent: "acquireMagnet", token: different.token, expectedShareId: hash,
+    });
+    assert.equal((await wrongTarget.json()).type, null);
+    const correctTarget = await second("/api/new/token", {
+      intent: "acquireMagnet", token: created.token, expectedShareId: hash,
+    });
+    assert.equal((await correctTarget.json()).fileId, hash);
     assert.equal((await second(`/files/${hash}/destroy`, {})).status, 405);
     assert.equal((await second("/api/restore", { undoId: hash, undoType: "file" })).status, 410);
     assert.equal((await (await first(`/api/files?shareId=${hash}`)).json()).share.id, hash);
@@ -159,7 +170,7 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
       assert.equal(received.fileId, fixture.id);
       assert.equal(received.token, fixture.token);
       response = await request(`/token/${fixture.token}`);
-      assert.equal(response.headers.get("location"), `/?token=${fixture.token}`);
+      assert.equal(response.headers.get("location"), `/?token=${fixture.token}&shareId=${fixture.id}`);
 
       response = await request("/api/new/token", { intent: "acquireToken", magnet: share.magnet });
       assert.equal(response.status, 200);
@@ -205,7 +216,7 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal(response.status, 200);
     const result = await decodeData(response);
     assert.equal(result.success, true);
-    assert.deepEqual(Object.keys(result.text).sort(), ["id", "lastAccessedAt", "title", "token"]);
+    assert.deepEqual(Object.keys(result.text).sort(), ["id", "lastAccessedAt", "revision", "title", "token"]);
     assert.equal(result.text.id, text.id);
     assert.equal(result.text.token, created.token);
     assert.equal(result.text.title, "共享标题");
@@ -215,7 +226,7 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal(saved.token, created.token);
     assert.equal(saved.title, "共享标题");
     assert.equal(saved.language, "python");
-    assert.deepEqual(Object.keys(saved).sort(), ["content", "contentVersion", "id", "language", "lastAccessedAt", "title", "token"]);
+    assert.deepEqual(Object.keys(saved).sort(), ["content", "contentVersion", "id", "language", "lastAccessedAt", "revision", "title", "token"]);
     assert.equal(saved.draft, undefined);
     response = await first(`/token/${created.token}`);
     assert.equal(response.headers.get("location"), text.path);
@@ -243,6 +254,18 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal((await second(text.data, { intent: "access" })).status, 404);
     assert.equal(await redis.exists(key), 0);
     assert.deepEqual(await redis.keys("user:*"), []);
+  });
+
+  await t.test("text restore treats the JSON media type as case-insensitive", async () => {
+    const restore = (type) => fetch(app.baseURL + "/api/new/text", {
+      method: "POST", headers: { "Content-Type": type }, redirect: "manual",
+      body: JSON.stringify({intent: "restore", content: "restored body"}),
+    });
+    const response = await restore("Application/JSON; charset=utf-8");
+    assert.equal(response.status, 201);
+    const { id } = await response.json();
+    assert.equal(JSON.parse(await redis.get(`w2w:v2:share:text:${id}`)).content, "restored body");
+    assert.equal((await restore("application/json-extra")).status, 415);
   });
 
   await t.test("cancelling a new text releases its record and token at every creation entry point", async () => {
