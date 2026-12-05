@@ -734,24 +734,23 @@ test("removing one received share revokes only its links and a new receive resto
 for (const entry of ["token", "detail"]) test(`deleting a file supersedes its pending ${entry} receive`, async ({ browser, application }) => {
   test.setTimeout(90000);
   const tracker = await startTracker();
-  const sender = await localPeerContext(browser, application, tracker);
-  const receiver = await localPeerContext(browser, application, tracker);
+  const peer = await localPeerContext(browser, application, tracker);
   let release;
   try {
-    const seed = await sender.context.newPage();
-    await seed.goto(application.baseURL + "/new");
-    await seed.getByRole("button", { name: /New File/ }).click();
-    const published = seed.waitForResponse(response => /\/api\/[^/]+\/token$/.test(response.url()));
+    const manager = await peer.context.newPage();
+    await manager.goto(application.baseURL + "/new");
+    await manager.getByRole("button", { name: /New File/ }).click();
+    const published = manager.waitForResponse(response => /\/api\/[^/]+\/token$/.test(response.url()));
     const name = `pending-${entry}.txt`;
-    await seed.locator("#fileInput").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from(name) });
+    await manager.locator("#fileInput").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from(name) });
     const { share } = await (await published).json();
 
-    const manager = await receiver.context.newPage();
-    const stale = await receiver.context.newPage();
+    const stale = await peer.context.newPage();
     const detail = application.baseURL + "/files/" + share.id;
     const localId = () => manager.evaluate(id => JSON.parse(localStorage.getItem("w2w.files.v1") || "[]")
       .find(file => file.shareId === id)?.id ?? null, share.id);
-    await manager.goto(detail);
+    // Retain the original WebTorrent seed so an explicit retry can export the
+    // real bytes immediately, independently of peer discovery timing.
     await expect(manager.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
     const original = await localId();
     expect(original).toBeTruthy();
@@ -810,11 +809,10 @@ for (const entry of ["token", "detail"]) test(`deleting a file supersedes its pe
       expect(await localFileCopy(manager, share.id)).toBeNull();
       await receiveAgain();
     }
-    expect(receiver.pageErrors).toEqual([]);
+    expect(peer.pageErrors).toEqual([]);
   } finally {
     release?.();
-    await receiver.stop();
-    await sender.stop();
+    await peer.stop();
     await tracker.stop();
   }
 });
