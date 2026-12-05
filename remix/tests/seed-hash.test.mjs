@@ -32,7 +32,10 @@ test("old backups preserve a nested directory shared by all torrent files", asyn
   const metadata = await new Promise((resolve, reject) =>
     createTorrent(files, { name: "album", announce: [] }, (error, bytes) => error ? reject(error) : resolve(bytes)),
   );
-  assert.deepEqual(bencode.decode(metadata, "utf8").info.files.map(entry => entry.path), [["disc", "songA"], ["disc", "songB"]]);
+  const paths = bencode.decode(metadata).info.files.map(entry =>
+    entry.path.map(component => new TextDecoder().decode(component)),
+  );
+  assert.deepEqual(paths, [["disc", "songA"], ["disc", "songB"]]);
 });
 
 for (const multiple of [false, true]) {
