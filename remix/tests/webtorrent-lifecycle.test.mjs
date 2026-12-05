@@ -13,6 +13,7 @@ const { outputFiles } = await build({
   bundle: true,
   write: false,
   platform: "browser",
+  define: { "import.meta.url": JSON.stringify("https://test.invalid/transfer.js") },
   format: "cjs",
   plugins: [{
     name: "browser-module-boundaries",
@@ -103,12 +104,16 @@ function fixture(client = new FakeClient()) {
       (...args) => toastCalls.push({ kind, args }),
     ])),
     URLSearchParams,
-    URL: {
-      createObjectURL(blob) {
+    Worker: class {
+      postMessage({ files }) { queueMicrotask(() => this.onmessage({ data: { hash: files[0].hash } })); }
+      terminate() {}
+    },
+    URL: class extends URL {
+      static createObjectURL(blob) {
         const url = `blob:test-${blobURLs.length + 1}`;
         blobURLs.push({ blob, url });
         return url;
-      },
+      }
     },
     document: {
       createElement(tag) {
@@ -217,45 +222,32 @@ test("synchronous seed failure immediately clears preparation and its timeout", 
   assert.equal(timers.size, 0);
 });
 
-test("a fresh seed verifies its hash before discovery and has no time limit", async () => {
-  const { api, client, timers } = fixture();
+test("mismatched files are refused before any live client exists, and correct files can hash slowly", async () => {
+  const { api, client, context, timers } = fixture();
+  await assert.rejects(api.seedFile({ hash: "a".repeat(40) }, undefined, { expectedInfoHash: hash }), /originally shared file/);
+  assert.equal(context.clientConstructions, 0);
+  assert.equal(client.seedCalls.length, 0);
   const pending = new FakeTorrent();
-  let finishHashing;
+  let finish;
   client.seedImplementation = (_file, callback) => {
-    finishHashing = (computed) => {
-      pending.emit("infoHash", computed);
-      // WebTorrent 3 checks destroyed immediately after the infoHash event.
-      if (!pending.destroyed) {
-        pending.done = true;
-        callback(pending);
-      }
-    };
+    finish = () => { pending.done = true; callback(pending); };
     return pending;
   };
-  const operation = api.seedFile({ name: "example.txt" }, undefined, { expectedInfoHash: hash });
+  const operation = api.seedFile({ hash }, undefined, { expectedInfoHash: hash });
   await setImmediate();
   for (const timer of timers.values()) timer.callback();
   assert.equal(pending.destroyed, false);
   assert.equal(api.getTransferSnapshot().preparing, 1);
-  finishHashing("a".repeat(40));
-  await assert.rejects(operation, /originally shared file/);
-  assert.equal(pending.destroyCalls, 1);
-  assert.equal(api.getTransferSnapshot().preparing, 0);
-  assert.equal(api.getTransferSnapshot().seeding, 0);
+  finish();
+  assert.equal(await operation, pending);
 });
 
-test("a known wrong file leaves its existing transfer intact, then the correct file can be retried", async () => {
+test("a known wrong file never enters the active client's seed path", async () => {
   const { api, client } = fixture();
-  const existing = new FakeTorrent();
-  existing.done = true;
-  client.seedImplementation = (_file, callback) => {
-    const temporary = new FakeTorrent();
-    queueMicrotask(() => { temporary.destroy(); callback(existing); });
-    return temporary;
-  };
-  await assert.rejects(api.seedFile({}, undefined, { expectedInfoHash: "a".repeat(40) }), /originally shared file/);
-  assert.equal(existing.destroyCalls, 0);
-  assert.equal(await api.seedFile({}, undefined, { expectedInfoHash: hash }), existing);
+  const active = await api.receiveFile(magnet);
+  await assert.rejects(api.seedFile({ hash }, undefined, { expectedInfoHash: "a".repeat(40) }), /originally shared file/);
+  assert.equal(client.seedCalls.length, 0);
+  assert.equal(active.destroyed, false);
 });
 
 test("explicit cancellation ends preparation and destroys only the pending seed", async () => {
