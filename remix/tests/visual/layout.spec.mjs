@@ -283,11 +283,12 @@ async function assertResponsiveLayout(before, after, scenario, viewport, testInf
     draft: '#contact-form button[type="submit"]',
     file: '#contact form[action$="edit"] button',
     edit: '#contact-form button[type="submit"]',
-    text: "#text-editor-header-right button:first-of-type",
   };
-  const themeSelector = themeSelectors[scenario];
-  const oldTheme = await controlTheme(before.page.locator(themeSelector));
-  const newTheme = await controlTheme(page.locator(themeSelector));
+  const primaryControl = view => scenario === "text"
+    ? view.getByRole("button", { name: "Save", exact: true })
+    : view.locator(themeSelectors[scenario]);
+  const oldTheme = await controlTheme(primaryControl(before.page));
+  const newTheme = await controlTheme(primaryControl(page));
   if (scenario === "home") {
     // Only the corners move from the input to the shared Receive control.
     expect(newTheme).toEqual({ ...oldTheme, borderRadius: "0px" });
@@ -366,7 +367,8 @@ async function assertResponsiveLayout(before, after, scenario, viewport, testInf
     expect(editor.x + editor.width).toBeLessThanOrEqual(viewport.width + 1);
     expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe(content);
     await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
-    await expect(page.getByRole("button", { name: "Close", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+    await expect(page.getByRole("combobox", { name: "Select programming language" })).toBeEnabled();
     boxes.editor = editor;
   }
   await testInfo.attach("responsive-layout", {
