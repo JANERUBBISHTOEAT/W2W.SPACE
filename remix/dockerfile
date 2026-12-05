@@ -1,4 +1,8 @@
-FROM node:24.22.1-bookworm-slim AS dependencies
+ARG NODE_IMAGE=node:24.22.1-bookworm-slim
+ARG RUNTIME_CONTENT=fresh-runtime
+ARG RUNTIME_DONOR=scratch
+
+FROM ${NODE_IMAGE} AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=proxy_ca \
@@ -20,7 +24,7 @@ RUN npm pkg delete devDependencies \
     && test ! -e node_modules/typescript && test ! -e node_modules/monaco-editor \
     && test ! -e node_modules/webtorrent && test ! -e node_modules/@fortawesome/fontawesome-free
 
-FROM node:24.22.1-bookworm-slim AS main
+FROM ${NODE_IMAGE} AS fresh-runtime
 WORKDIR /app
 COPY --from=server-dependencies --chown=node:node /app/node_modules ./node_modules
 COPY --from=dependencies --chown=node:node /app/node_modules/monaco-editor/min/vs ./node_modules/monaco-editor/min/vs
@@ -30,6 +34,17 @@ COPY --from=build --chown=node:node /app/public ./public
 COPY --from=build --chown=node:node /app/*.mjs ./
 COPY --from=build --chown=node:node /app/build ./build
 
+# The release builder selects this stage only for a verified immutable donor.
+# Start from the same fixed release each time. Replace every application path so
+# that removed modules and previously hashed static assets also disappear.
+FROM ${RUNTIME_DONOR} AS reused-runtime
+USER root
+RUN --mount=type=bind,from=build,source=/app,target=/incoming \
+    rm -rf ./public ./build ./*.mjs && \
+    cp -a /incoming/public /incoming/build /incoming/*.mjs /incoming/package.json /incoming/package-lock.json ./ && \
+    chown -R node:node ./public ./build ./*.mjs ./package.json ./package-lock.json
+
+FROM ${RUNTIME_CONTENT} AS main
 ARG APP_REVISION=development
 LABEL org.opencontainers.image.revision=$APP_REVISION
 ENV NODE_ENV=production \
