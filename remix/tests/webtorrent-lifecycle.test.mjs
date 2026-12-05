@@ -92,6 +92,7 @@ function fixture(client = new FakeClient()) {
   const toastCalls = [];
   const downloads = [];
   const blobURLs = [];
+  const revokedURLs = [];
   const timers = new Map();
   let timerID = 0;
   const context = vm.createContext({
@@ -109,6 +110,7 @@ function fixture(client = new FakeClient()) {
         blobURLs.push({ blob, url });
         return url;
       },
+      revokeObjectURL(url) { revokedURLs.push(url); },
     },
     document: {
       createElement(tag) {
@@ -135,6 +137,7 @@ function fixture(client = new FakeClient()) {
     toastCalls,
     downloads,
     blobURLs,
+    revokedURLs,
     timers,
   };
 }
@@ -290,4 +293,31 @@ test("retrying a failed save keeps successful files and retries only missing fil
   assert.equal(retriedReads, 2);
   assert.deepEqual(downloads.map((file) => file.name), ["first.txt", "second.txt"]);
   assert.equal(api.getTransferSnapshot().files.length, 2);
+});
+
+test("forgetting an active receive prevents its late blob read from recreating links", async () => {
+  const { api, client, downloads, blobURLs, revokedURLs } = fixture();
+  let release;
+  const firstBlob = new Promise(resolve => { release = resolve; });
+  let reads = 0;
+  client.nextTorrent.files = [{
+    name: "example.txt",
+    blob: () => ++reads === 1 ? firstBlob : Promise.resolve(new Blob(["example"])),
+  }];
+  const torrent = await api.receiveFile(magnet);
+  torrent.done = true;
+  torrent.emit("done");
+  await api.forgetReceivedFile(hash);
+  await api.receiveFile(magnet);
+  release(new Blob(["obsolete"]));
+  await setImmediate();
+  assert.equal(reads, 2);
+  assert.equal(downloads.length, 1);
+  assert.equal(blobURLs.length, 1);
+  assert.equal(api.getTransferSnapshot().files[0].shareId, hash);
+
+  await api.forgetReceivedFile(hash);
+  assert.deepEqual(revokedURLs, [blobURLs[0].url]);
+  assert.equal(api.getTransferSnapshot().files.length, 0);
+  assert.equal(torrent.destroyed, false);
 });

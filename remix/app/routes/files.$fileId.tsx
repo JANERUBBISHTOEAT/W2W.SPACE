@@ -14,7 +14,7 @@ import { fileIconMap } from "~/utils/constants";
 import { putLocalFile, rememberShare, removeLocalFile, useLocalFile, type PublicShare, type LocalFile } from "~/utils/files.local";
 import { prettyBytes } from "~/utils/functions";
 import { deleteBackup, getBackup, saveBackup, useBackupAvailability } from "~/utils/share-backups";
-import { seedFile } from "~/utils/webtorrent.client";
+import { forgetReceivedFile, seedFile } from "~/utils/webtorrent.client";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
   return data({ fileId: params.fileId || "" });
@@ -48,6 +48,7 @@ export default function File() {
   const { file: personalFile, loading, error, expired } = useLocalFile(fileId);
   const removeFromList = async (entry: LocalFile) => {
     try {
+      if (entry.shareId) await forgetReceivedFile(entry.shareId);
       const copy = entry.shareId ? await getBackup("file", entry.shareId) : undefined;
       if (entry.shareId) await deleteBackup("file", entry.shareId);
       removeLocalFile(entry.id);
@@ -70,7 +71,10 @@ export default function File() {
     itemName={personalFile.displayName}
     availability={availability}
     onRemove={async () => {
-      if (backupId) await deleteBackup("file", backupId);
+      if (backupId) {
+        await forgetReceivedFile(backupId);
+        await deleteBackup("file", backupId);
+      }
       removeLocalFile(personalFile.id);
       navigate("/");
       toast.success("Removed from your list and this browser.");
