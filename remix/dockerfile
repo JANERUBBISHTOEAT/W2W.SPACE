@@ -1,30 +1,41 @@
-FROM node:24.22.1-bookworm-slim AS build
+FROM node:24.22.1-bookworm-slim AS dependencies
 WORKDIR /app
-
-# Cache the frozen dependency installation separately from application changes.
 COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=proxy_ca \
     if [ -f /run/secrets/proxy_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/proxy_ca; fi; \
     npm ci --no-audit --no-fund --strict-ssl=true
+
+FROM dependencies AS build
 COPY . .
-RUN NODE_ENV=production npm run build \
-    && npm prune --omit=dev --ignore-scripts --no-audit --no-fund
+RUN npm run build
+
+FROM dependencies AS server-dependencies
+# Vite emits the Font Awesome assets, WebTorrent client and verification worker.
+# Monaco's loader serves min/vs separately; @monaco-editor/react stays for SSR.
+# Prune a stage-local manifest so development and local npm installs are unchanged.
+RUN npm pkg delete devDependencies \
+      dependencies.@fortawesome/fontawesome-free dependencies.webtorrent \
+      dependencies.create-torrent dependencies.bencode dependencies.monaco-editor \
+    && npm prune --offline --omit=dev --omit=peer --ignore-scripts --no-audit --no-fund \
+    && test ! -e node_modules/typescript && test ! -e node_modules/monaco-editor \
+    && test ! -e node_modules/webtorrent && test ! -e node_modules/@fortawesome/fontawesome-free
 
 FROM node:24.22.1-bookworm-slim AS main
+WORKDIR /app
+COPY --from=server-dependencies --chown=node:node /app/node_modules ./node_modules
+COPY --from=dependencies --chown=node:node /app/node_modules/monaco-editor/min/vs ./node_modules/monaco-editor/min/vs
+COPY --from=build --chown=node:node /app/package.json /app/package-lock.json ./
+COPY --from=build --chown=node:node /app/public ./public
+# The server entry point and its local runtime modules live alongside package.json.
+COPY --from=build --chown=node:node /app/*.mjs ./
+COPY --from=build --chown=node:node /app/build ./build
+
 ARG APP_REVISION=development
 LABEL org.opencontainers.image.revision=$APP_REVISION
 ENV NODE_ENV=production \
     APP_REVISION=$APP_REVISION \
     HOST=0.0.0.0 \
     PORT=3000
-WORKDIR /app
-
-COPY --from=build --chown=node:node /app/package.json /app/package-lock.json ./
-COPY --from=build --chown=node:node /app/node_modules ./node_modules
-COPY --from=build --chown=node:node /app/build ./build
-COPY --from=build --chown=node:node /app/public ./public
-COPY --from=build --chown=node:node /app/server.mjs /app/monaco-assets.mjs ./
-
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
