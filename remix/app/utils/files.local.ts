@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { copyVerifiedToken } from "./copy-token";
 
 export interface PublicShare {
   id: string;
@@ -9,6 +10,31 @@ export interface PublicShare {
   size: number;
   token: string;
   lastAccessedAt: string;
+}
+
+/** Short codes can be recycled while a detail page, editor or toast stays open. */
+export async function currentFileShare(share: PublicShare, refresh?: () => void): Promise<PublicShare> {
+  let current: PublicShare;
+  try {
+    const response = await fetch(`/api/files?shareId=${encodeURIComponent(share.id)}&verify=1`, { cache: "no-store" });
+    const result: { share?: PublicShare } = await response.json();
+    if (!response.ok || result.share?.id !== share.id) throw new Error("This share is unavailable.");
+    current = result.share;
+  } catch (error) {
+    refresh?.();
+    throw error;
+  }
+  if (current.token !== share.token) refresh?.();
+  return current;
+}
+
+export async function copyFileToken(share: PublicShare, refresh?: () => void) {
+  try {
+    await copyVerifiedToken(async () => (await currentFileShare(share, refresh)).token);
+    toast.success("Token copied to clipboard");
+  } catch {
+    toast.error("Could not verify and copy the token. Reopen this share and try again.");
+  }
 }
 
 export interface LocalFile {
