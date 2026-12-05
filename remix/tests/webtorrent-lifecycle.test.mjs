@@ -220,6 +220,60 @@ test("synchronous seed failure immediately clears preparation and its timeout", 
   assert.equal(timers.size, 0);
 });
 
+test("a fresh seed verifies its hash before discovery and has no time limit", async () => {
+  const { api, client, timers } = fixture();
+  const pending = new FakeTorrent();
+  let finishHashing;
+  client.seedImplementation = (_file, callback) => {
+    finishHashing = (computed) => {
+      pending.emit("infoHash", computed);
+      // WebTorrent 3 checks destroyed immediately after the infoHash event.
+      if (!pending.destroyed) {
+        pending.done = true;
+        callback(pending);
+      }
+    };
+    return pending;
+  };
+  const operation = api.seedFile({ name: "example.txt" }, undefined, { expectedInfoHash: hash });
+  await setImmediate();
+  for (const timer of timers.values()) timer.callback();
+  assert.equal(pending.destroyed, false);
+  assert.equal(api.getTransferSnapshot().preparing, 1);
+  finishHashing("a".repeat(40));
+  await assert.rejects(operation, /originally shared file/);
+  assert.equal(pending.destroyCalls, 1);
+  assert.equal(api.getTransferSnapshot().preparing, 0);
+  assert.equal(api.getTransferSnapshot().seeding, 0);
+});
+
+test("a known wrong file leaves its existing transfer intact, then the correct file can be retried", async () => {
+  const { api, client } = fixture();
+  const existing = new FakeTorrent();
+  existing.done = true;
+  client.seedImplementation = (_file, callback) => {
+    const temporary = new FakeTorrent();
+    queueMicrotask(() => { temporary.destroy(); callback(existing); });
+    return temporary;
+  };
+  await assert.rejects(api.seedFile({}, undefined, { expectedInfoHash: "a".repeat(40) }), /originally shared file/);
+  assert.equal(existing.destroyCalls, 0);
+  assert.equal(await api.seedFile({}, undefined, { expectedInfoHash: hash }), existing);
+});
+
+test("explicit cancellation ends preparation and destroys only the pending seed", async () => {
+  const { api, client } = fixture();
+  const pending = new FakeTorrent();
+  client.seedImplementation = () => pending;
+  const controller = new AbortController();
+  const operation = api.seedFile({}, undefined, { signal: controller.signal });
+  await setImmediate();
+  controller.abort(new Error("Cancelled"));
+  await assert.rejects(operation, /Cancelled/);
+  assert.equal(pending.destroyCalls, 1);
+  assert.equal(api.getTransferSnapshot().preparing, 0);
+});
+
 test("a duplicate seed returning an incomplete download rejects without interrupting it", { timeout: 5000 }, async () => {
   const { api, client, timers } = fixture();
   const downloading = await api.receiveFile(magnet);

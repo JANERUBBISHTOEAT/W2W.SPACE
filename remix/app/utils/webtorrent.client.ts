@@ -27,6 +27,7 @@ export interface BrowserTorrent {
   readonly done: boolean;
   readonly destroyed?: boolean;
   readonly files: BrowserTorrentFile[];
+  on(event: "infoHash", listener: (infoHash: string) => void): this;
   on(event: "ready" | "done" | "close" | "error" | "download", listener: () => void): this;
   on(event: "download" | "upload", listener: (bytes: number) => void): this;
   on(event: "error" | "warning", listener: (error: Error | string) => void): this;
@@ -38,7 +39,7 @@ export interface BrowserTorrentClient {
   readonly torrents: BrowserTorrent[];
   get(magnet: string): Promise<BrowserTorrent | null>;
   add(magnet: string): BrowserTorrent;
-  seed(file: File | File[], options: { name?: string }, callback: (torrent: BrowserTorrent) => void): BrowserTorrent;
+  seed(file: File | File[], options: { name?: string; announce?: string[] }, callback: (torrent: BrowserTorrent) => void): BrowserTorrent;
   on(event: "error", listener: (error: Error | string) => void): this;
 }
 
@@ -125,38 +126,55 @@ function track(torrent: BrowserTorrent) {
   });
 }
 
-export async function seedFile(file: File | File[], name?: string): Promise<BrowserTorrent> {
+export async function seedFile(
+  file: File | File[],
+  name?: string,
+  options: { expectedInfoHash?: string; announce?: string[]; signal?: AbortSignal } = {},
+): Promise<BrowserTorrent> {
+  const { expectedInfoHash, announce, signal } = options;
   const finishPreparing = transfers.prepare();
   try {
     const client = await loadTorrentClient();
+    signal?.throwIfAborted();
     return await new Promise<BrowserTorrent>((resolve, reject) => {
       let settled = false;
-      let seeded: BrowserTorrent | undefined;
+      let preparing: BrowserTorrent | undefined;
       const fail = (error: unknown) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
         reject(error);
       };
-      const timer = setTimeout(() => {
-        if (settled) return;
-        fail(new Error("Seeding timeout"));
-        seeded?.destroy();
-      }, 120000);
+      const cancel = () => {
+        fail(signal?.reason);
+        if (preparing && !preparing.destroyed) preparing.destroy();
+      };
+      const matches = (infoHash: string) => {
+        if (!expectedInfoHash || infoHash === expectedInfoHash) return true;
+        fail(new Error("Please select the originally shared file."));
+        return false;
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
       try {
-        seeded = client.seed(file, { name }, (torrent) => {
-          if (settled) return;
+        preparing = client.seed(file, { name, announce }, (torrent) => {
+          // For a duplicate WebTorrent returns the existing torrent directly,
+          // without emitting infoHash on this call's temporary torrent.
+          if (settled || !matches(torrent.infoHash)) return;
           if (!torrent.done) {
             fail(new Error("This file is already downloading. It will seed when complete."));
             return;
           }
           settled = true;
-          clearTimeout(timer);
-          // A duplicate seed can return an existing torrent, not `seeded`.
+          signal?.removeEventListener("abort", cancel);
           track(torrent);
           resolve(torrent);
         });
-        seeded.on("error", fail);
+        // WebTorrent emits infoHash after hashing and checks destroyed immediately
+        // after the event, before loading bytes or starting peer discovery.
+        preparing.on("infoHash", (infoHash) => {
+          if (!matches(infoHash)) preparing?.destroy();
+        });
+        preparing.on("error", fail);
       } catch (error) {
         fail(error);
       }
