@@ -12,10 +12,9 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { resolveToken } from "~/utils/share.server";
-import { createPastedFile, getLocalFile, rememberShare } from "~/utils/files.local";
-import { normalizeInfoHash } from "~/utils/infohash";
+import { beginFileReceive, createPastedFile, rememberShare, withFileHistoryLock } from "~/utils/files.local";
 import type { PublicShare } from "~/utils/files.local";
-import { receiveFile, rememberTorrentBackup } from "~/utils/webtorrent.client";
+import { receiveFile } from "~/utils/webtorrent.client";
 import { DownloadLinks } from "~/components/TransferStatus";
 import { usePageNavigation } from "~/utils/use-page-navigation";
 import tokenInputStyles from "~/styles/token-input.css?url";
@@ -73,7 +72,7 @@ export default function Index() {
   const [tokenStatus, setTokenStatus] = useState<TokenStatus>("");
   const [tokenError, setTokenError] = useState(false);
   const inputValueRef = useRef("");
-  const requestedRef = useRef<{ value: string; type: "token" | "magnet"; expectedShareId?: string; controller: AbortController }>();
+  const requestedRef = useRef<{ value: string; type: "token" | "magnet"; expectedShareId?: string; intent: ReturnType<typeof beginFileReceive>; controller: AbortController }>();
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
   const restoreFetcher = useFetcher<{ success?: boolean; url?: string; error?: string }>();
   const { submit: restore, state: restoreState, data: restoreData } = restoreFetcher;
@@ -88,7 +87,7 @@ export default function Index() {
     const value = raw.trim();
     if (!value) return;
     clearTimeout(debounceRef.current);
-    if (requestedRef.current?.value === value && requestedRef.current.type === type && requestedRef.current.expectedShareId === expectedShareId) return;
+    if (requestedRef.current?.value === value && requestedRef.current.type === type && requestedRef.current.expectedShareId === expectedShareId && !requestedRef.current.intent.changed()) return;
     requestedRef.current?.controller.abort();
     if (type === "token" && !/^\d{1,6}$/.test(value)) {
       requestedRef.current = undefined;
@@ -97,7 +96,8 @@ export default function Index() {
       setTokenStatus("Use a token with 1–6 digits.");
       return;
     }
-    const request = { value, type, expectedShareId, controller: new AbortController() };
+    const intent = beginFileReceive(expectedShareId);
+    const request = { value, type, expectedShareId, intent, controller: new AbortController() };
     const isCurrentPage = capturePage();
     requestedRef.current = request;
     setTokenError(false);
@@ -114,10 +114,7 @@ export default function Index() {
     // pending lookup; navigating to another page never cancels a transfer.
     void (async () => {
       if (type === "magnet") {
-        const hash = new URLSearchParams(value.slice(value.indexOf("?") + 1)).getAll("xt")
-          .find((part) => /^urn:btih:/i.test(part))?.slice(9);
-        const previousFile = hash ? getLocalFile(normalizeInfoHash(hash)) : undefined;
-        await receiveFile(value, (torrent, isCurrent) => {
+        await receiveFile(value, (torrent, isCurrent, backup) => {
           // Publish only once real torrent metadata is available. An infoHash-
           // only magnet must not freeze blank metadata into an immutable share.
           const body = new URLSearchParams({
@@ -131,10 +128,12 @@ export default function Index() {
               if (!response.ok || !result.share) throw new Error(result.error || "Could not save this share");
               // Removing a known personal record while peers are unavailable
               // must not be undone by delayed torrent metadata.
-              if (isCurrent() && (!previousFile || getLocalFile(previousFile.id))) {
-                rememberShare(result.share, "receive");
-                void rememberTorrentBackup(torrent);
-              }
+              const share = result.share;
+              await withFileHistoryLock(() => {
+                if (!isCurrent()) return;
+                rememberShare(share, "receive");
+                backup();
+              });
             }).catch(() => toast.error("The transfer continues, but its share could not be saved. Paste the magnet again to retry."));
         });
         status("");
@@ -159,8 +158,14 @@ export default function Index() {
         return;
       }
       status("Share found. Connecting to peers…");
-      try { rememberShare(result.share, "receive"); } catch { /* Storage failure must not stop an accepted download. */ }
-      await receiveFile(result.magnet);
+      const share = result.share;
+      await intent.identify(share.id);
+      const accepted = await withFileHistoryLock(() => {
+        if (!current() || !intent.allows(share.id)) return;
+        try { rememberShare(share, "receive"); } catch { /* Storage failure must not stop an accepted download. */ }
+        return { transfer: receiveFile(share.magnet) };
+      });
+      await accepted?.transfer;
       status("");
     })().catch((error: unknown) => {
       if (!current()) return;
@@ -168,6 +173,7 @@ export default function Index() {
       status(message, true);
       if (!mountedRef.current) toast.error(message);
     }).finally(() => {
+      intent.close();
       if (requestedRef.current !== request) return;
       requestedRef.current = undefined;
       if (mountedRef.current) setLookupPending(false);

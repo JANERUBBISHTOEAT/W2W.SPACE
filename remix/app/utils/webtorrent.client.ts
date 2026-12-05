@@ -3,7 +3,7 @@ import { verifySeed } from "./verify-seed.client";
 import { prettyBytes } from "./functions";
 import { createTransferState } from "./transfer-state";
 import { normalizeInfoHash } from "./infohash";
-import { getLocalFile, LOCAL_FILES_KEY } from "./files.local";
+import { beginFileReceive, getLocalFile, LOCAL_FILES_KEY } from "./files.local";
 import { getBackup, saveBackup, type FileBackup } from "./share-backups";
 
 // @types/webtorrent describes the pre-v2 callback API. Keep the current browser
@@ -53,6 +53,7 @@ let clientPromise: Promise<BrowserTorrentClient> | undefined;
 // longer-lived seed. Re-receiving the same torrent starts a fresh session.
 interface ReceiveSession {
   cancelled: boolean;
+  intent: ReturnType<typeof beginFileReceive>;
   recordId?: string;
   completed: boolean;
   torrent?: Promise<BrowserTorrent>;
@@ -84,7 +85,7 @@ if (typeof window !== "undefined") {
     for (const entry of previous) {
       if (!entry?.shareId || remaining.has(entry.id)) continue;
       const session = receiving.get(entry.shareId);
-      if (session && (!session.recordId || session.recordId === entry.id)) void forgetReceivedFile(entry.shareId);
+      if (session && !session.intent.allows(entry.shareId)) void forgetReceivedFile(entry.shareId);
     }
   });
 }
@@ -92,12 +93,15 @@ if (typeof window !== "undefined") {
 function receiveSession(shareId: string): ReceiveSession {
   let session = receiving.get(shareId);
   const recordId = getLocalFile(shareId)?.id;
-  if (session?.recordId && session.recordId !== recordId) {
+  if (session && (!session.intent.allows(shareId) || (session.recordId && session.recordId !== recordId))) {
     void forgetReceivedFile(shareId);
     session = undefined;
   }
   if (!session) {
-    session = { cancelled: false, completed: false, unsubscribe: new Set(), saved: new Set(), blobs: new Map() };
+    const intent: ReturnType<typeof beginFileReceive> = beginFileReceive(shareId, () => {
+      if (receiving.get(shareId)?.intent === intent) void forgetReceivedFile(shareId);
+    });
+    session = { intent, cancelled: false, completed: false, unsubscribe: new Set(), saved: new Set(), blobs: new Map() };
     receiving.set(shareId, session);
   }
   session.recordId ??= recordId;
@@ -114,6 +118,7 @@ export async function forgetReceivedFile(shareId: string) {
   const session = receiving.get(shareId);
   if (session) {
     session.cancelled = true;
+    session.intent.close();
     receiving.delete(shareId);
     for (const unsubscribe of session.unsubscribe) unsubscribe();
     session.unsubscribe.clear();
@@ -272,7 +277,8 @@ async function exportFile(file: BrowserTorrentFile, session: ReceiveSession) {
 }
 
 export async function rememberTorrentBackup(torrent: BrowserTorrent, session = receiveSession(torrent.infoHash)) {
-  if (session.cancelled || !torrent.done || !torrent.files.length) return;
+  await session.intent.identify(torrent.infoHash);
+  if (session.cancelled || !session.intent.allows(torrent.infoHash) || !torrent.done || !torrent.files.length) return;
   if (!session.copying) {
     const snapshot = getLocalFile(torrent.infoHash);
     if (!snapshot) return;
@@ -284,7 +290,7 @@ export async function rememberTorrentBackup(torrent: BrowserTorrent, session = r
         entries.push({ name: file.name, path: file.path, blob });
       }
       session.writingBackup = saveBackup("file", torrent.infoHash, { name: torrent.name, entries, torrentFile: torrent.torrentFile },
-        () => !session.cancelled && getLocalFile(torrent.infoHash)?.id === snapshot.id);
+        () => !session.cancelled && session.intent.allows(torrent.infoHash) && getLocalFile(torrent.infoHash)?.id === snapshot.id);
       await session.writingBackup;
       session.blobs.clear();
     })().catch(() => {
@@ -307,6 +313,7 @@ async function saveCompletedFiles(torrent: BrowserTorrent, session: ReceiveSessi
       try {
         const blob = await exportFile(file, session);
         if (session.cancelled) return;
+        if (!session.intent.allows(torrent.infoHash)) return;
         session.blobs.set(file, blob);
         const url = URL.createObjectURL(blob);
         transfers.addFile(torrent.infoHash, file.name, url, torrent.files.length > 1 ? file.path : undefined);
@@ -339,13 +346,15 @@ function torrentIdentity(magnet: string) {
 
 // Serialize duplicate receive requests until WebTorrent has parsed the infoHash.
 // Different tracker/display-name parameters still identify the same torrent.
-export function receiveFile(magnet: string, onReady?: (torrent: BrowserTorrent, isCurrent: () => boolean) => void): Promise<BrowserTorrent> {
+export function receiveFile(magnet: string, onReady?: (torrent: BrowserTorrent, isCurrent: () => boolean, backup: () => void) => void): Promise<BrowserTorrent> {
   const identity = torrentIdentity(magnet);
   const session = receiveSession(identity);
   if (!session.torrent) {
     const finishPreparing = transfers.prepare();
-    session.torrent = loadTorrentClient().then(async (client) => {
-      const torrent = await client.get(magnet) ?? client.add(magnet);
+    session.torrent = Promise.all([loadTorrentClient(), session.intent.identify(identity)]).then(async ([client]) => {
+      const existing = await client.get(magnet);
+      if (session.cancelled || !session.intent.allows(identity)) throw new Error("This receive was cancelled when the file was removed.");
+      const torrent = existing ?? client.add(magnet);
       toastIds.set(torrent, `download-${identity}`);
       track(torrent);
       if (!session.cancelled && !session.completed) {
@@ -383,9 +392,9 @@ export function receiveFile(magnet: string, onReady?: (torrent: BrowserTorrent, 
     if (onReady) {
       let handled = false;
       const ready = () => {
-        if (handled || session.cancelled) return;
+        if (handled || session.cancelled || !session.intent.allows(identity)) return;
         handled = true;
-        onReady(torrent, () => !session.cancelled);
+        onReady(torrent, () => !session.cancelled && session.intent.allows(identity), () => { void rememberTorrentBackup(torrent, session); });
       };
       if (torrent.ready) ready();
       else subscribeReceive(session, torrent, "ready", ready);
