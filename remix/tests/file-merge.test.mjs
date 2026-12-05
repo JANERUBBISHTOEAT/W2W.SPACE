@@ -49,7 +49,7 @@ test("shared lifecycle is independent of personal files and login", { timeout: 6
     assert.equal(updated.token, first.token);
     assert.equal((await getTextShare(first.id)).content, updated.content);
     assert.equal((await getTextShare(second.id)).content, 'same content');
-    assert.deepEqual(Object.keys(updated).sort(), ['content','id','lastAccessedAt','token']);
+    assert.deepEqual(Object.keys(updated).sort(), ['content','contentVersion','id','lastAccessedAt','token']);
     await redis.pexpire(key('text', first.id), 1500);
     const before = await redis.pttl(key('text', first.id));
     await getTextShare(first.id);

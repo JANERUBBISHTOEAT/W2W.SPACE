@@ -4,29 +4,13 @@ import { createTextShare, ShareValidationError } from "~/utils/share.server";
 import { getTextTitle } from "~/utils/text-title";
 import { isTextLanguage } from "~/utils/text-language";
 import { FIELD_MAX_SIZE, TEXT_MAX_SIZE } from "~/utils/constants";
+import { readBoundedBody } from "~/utils/request-body.server";
 
 // JSON escape sequences can expand a valid text backup up to sixfold.
 async function readRestoreBody(request: Request) {
   const limit = 6 * (TEXT_MAX_SIZE + FIELD_MAX_SIZE) + 512;
-  if (!request.body || Number(request.headers.get("Content-Length")) > limit) throw new ShareValidationError("Backup is too large");
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder();
-  const parts: string[] = [];
-  let bytes = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > limit) {
-        void reader.cancel().catch(() => {});
-        throw new ShareValidationError("Backup is too large");
-      }
-      parts.push(decoder.decode(value, { stream: true }));
-    }
-    parts.push(decoder.decode());
-    return JSON.parse(parts.join(""));
-  } finally { reader.releaseLock(); }
+  const bytes = await readBoundedBody(request, limit);
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -41,6 +25,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return Response.json({ id: text.id, token: text.token, title: getTextTitle(text), lastAccessedAt: text.lastAccessedAt },
         { status: 201, headers: { "Cache-Control": "no-store" } });
     } catch (error) {
+      if (error instanceof Response) return error;
       if (error instanceof SyntaxError || error instanceof ShareValidationError) return Response.json({ error: "Invalid text backup" }, { status: 400 });
       throw error;
     }

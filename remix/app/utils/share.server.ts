@@ -22,10 +22,11 @@ export type FileShare = SharedRecord & {
   size: number;
   type: string;
 };
-export type TextShare = SharedRecord & { content: string; title?: string; language?: TextLanguage; draft?: true };
+export type TextShare = SharedRecord & { content: string; contentVersion?: string; title?: string; language?: TextLanguage; draft?: true };
 export type FileMetadata = { magnet: string; filename?: string; size?: number; type?: string };
 
 export class ShareValidationError extends Error {}
+export class ShareConflictError extends Error {}
 
 function checkedString(value: unknown, name: string, limit = FIELD_MAX_SIZE): string {
   if (typeof value !== "string" || Buffer.byteLength(value) > limit) {
@@ -63,17 +64,24 @@ function recordKey(kind: ShareKind, id: string) { return `${PREFIX}share:${kind}
 // Records and aliases expire at the same Redis-clock instant. The scripts keep
 // lookup, edit and renewal atomic, so a stale request cannot resurrect expiry.
 const renewLua = `
-local function renew(key, record)
+local timestampPrefix = '{"lastAccessedAt":"'
+local function expiresAt()
   local now = redis.call('TIME')
-  local expires = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000) + tonumber(ARGV[1])
-  -- Delayed requests must not move an existing Share backwards in LRU order.
-  if not record.lastAccessedAt or record.lastAccessedAt < ARGV[2] then
-    record.lastAccessedAt = ARGV[2]
-  end
-  local encoded = cjson.encode(record)
+  return tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000) + tonumber(ARGV[1])
+end
+local function renew(key, record)
+  local expires = expiresAt()
+  local lastAccess = record.lastAccessedAt or ARGV[2]
+  if lastAccess < ARGV[2] then lastAccess = ARGV[2] end
+  local token = record.token
+  -- Keep valid v2 JSON for old readers while giving new readers a bounded
+  -- header. Only these two ASCII fields have a prescribed byte layout.
+  record.lastAccessedAt = nil
+  record.token = nil
+  local encoded = timestampPrefix .. lastAccess .. '","token":"' .. token .. '",' .. string.sub(cjson.encode(record), 2)
   redis.call('SET', key, encoded)
   redis.call('PEXPIREAT', key, expires)
-  local tokenKey = ARGV[3] .. 'token:' .. record.token
+  local tokenKey = ARGV[3] .. 'token:' .. token
   redis.call('SET', tokenKey, cjson.encode({kind=ARGV[4], id=record.id}))
   redis.call('PEXPIREAT', tokenKey, expires)
   return encoded
@@ -113,19 +121,57 @@ redis.call('DEL', KEYS[2], KEYS[3])
 return renew(KEYS[1], record)
 `;
 const accessLua = renewLua + `
+local function aliasMatches(token)
+  local raw = redis.call('GET', ARGV[3] .. 'token:' .. token)
+  if not raw then return ARGV[7] == '' end
+  local alias = cjson.decode(raw)
+  return alias.kind == ARGV[4] and alias.id == ARGV[8]
+end
+local mode = ARGV[5]
+if mode ~= 'edit' then
+  local header = redis.call('GETRANGE', KEYS[1], 0, 127)
+  if header == '' then return false end
+  local stamp, token = string.match(header, '^{"lastAccessedAt":"([%dT:%.Z%-]+)","token":"(%d+)",')
+  if token and #stamp == 24 then
+    if (ARGV[7] ~= '' and token ~= ARGV[7]) or not aliasMatches(token) then return false end
+    if mode == 'inspect' then return 1 end
+    local expires = expiresAt()
+    if stamp < ARGV[2] then redis.call('SETRANGE', KEYS[1], #timestampPrefix, ARGV[2]) end
+    redis.call('PEXPIREAT', KEYS[1], expires)
+    local tokenKey = ARGV[3] .. 'token:' .. token
+    if redis.call('PEXPIREAT', tokenKey, expires) == 0 then
+      redis.call('SET', tokenKey, cjson.encode({kind=ARGV[4], id=ARGV[8]}))
+      redis.call('PEXPIREAT', tokenKey, expires)
+    end
+    if mode == 'touch' then return 1 end
+    return redis.call('GET', KEYS[1])
+  end
+end
+-- Legacy JSON has no bounded header. Convert it on the first effective
+-- access; a passive lookup must not change its payload or expiration.
 local existing = redis.call('GET', KEYS[1])
 if not existing then return false end
 local record = cjson.decode(existing)
-if ARGV[7] ~= '' and record.token ~= ARGV[7] then return false end
-if ARGV[5] == 'edit' then
-  record.content = ARGV[6]
-  if ARGV[8] == "title" then
-    if ARGV[9] == "" then record.title = nil else record.title = ARGV[9] end
+if (ARGV[7] ~= '' and record.token ~= ARGV[7]) or not aliasMatches(record.token) then return false end
+if mode == 'inspect' then return 1 end
+if mode == 'edit' then
+  local patch = cjson.decode(ARGV[6])
+  if patch.content ~= nil then
+    if patch.expectedVersion and patch.expectedVersion ~= (record.contentVersion or '0') then return -1 end
+    if patch.content ~= record.content then
+      record.content = patch.content
+      record.contentVersion = patch.nextVersion
+    end
   end
-  if ARGV[10] ~= "" then record.language = ARGV[10] end
+  if patch.title ~= nil then
+    if patch.title == '' then record.title = nil else record.title = patch.title end
+  end
+  if patch.language then record.language = patch.language end
   record.draft = nil
 end
-return renew(KEYS[1], record)
+local encoded = renew(KEYS[1], record)
+if mode == 'touch' then return 1 end
+return encoded
 `;
 const cancelTextDraftLua = `
 local raw = redis.call('GET', KEYS[1])
@@ -208,13 +254,15 @@ async function publish<T extends SharedRecord>(kind: ShareKind, record: Omit<T, 
   }
   throw new Error("Unable to allocate a unique sharing token");
 }
-async function read<T>(kind: ShareKind, id: string, touch: boolean, content?: string, expectedToken = "", title?: string, language?: TextLanguage): Promise<T | null> {
+async function access(kind: ShareKind, id: string, mode: "access" | "touch" | "inspect" | "edit", expectedToken = "", patch = "") {
+  return redis.eval(accessLua, 1, recordKey(kind, id), ...argumentsFor(kind), mode, patch, expectedToken, id);
+}
+const textIdPattern = /^[a-f\d-]{36}$/i;
+async function read<T>(kind: ShareKind, id: string, touch: boolean, expectedToken = ""): Promise<T | null> {
   if (kind === "file") {
     try { id = normalizeInfoHash(id); } catch { return null; }
-  } else if (!/^[a-f\d-]{36}$/i.test(id)) return null;
-  const raw = touch
-    ? await redis.eval(accessLua, 1, recordKey(kind, id), ...argumentsFor(kind), content === undefined ? "access" : "edit", content ?? "", expectedToken, title === undefined ? "" : "title", title ?? "", language ?? "")
-    : await redis.get(recordKey(kind, id));
+  } else if (!textIdPattern.test(id)) return null;
+  const raw = touch ? await access(kind, id, "access", expectedToken) : await redis.get(recordKey(kind, id));
   return typeof raw === "string" ? JSON.parse(raw) as T : null;
 }
 export async function publishShare(metadata: FileMetadata): Promise<FileShare> {
@@ -259,30 +307,42 @@ export async function missingTextShares(ids: string[]) {
 }
 export function getTextShare(id: string) { return read<TextShare>("text", id, false); }
 export function accessTextShare(id: string) { return read<TextShare>("text", id, true); }
-export function editTextShare(id: string, content: string, title?: string, language?: TextLanguage) {
-  checkedString(content, "text content", TEXT_MAX_SIZE);
+export async function touchTextShare(id: string): Promise<boolean> {
+  return textIdPattern.test(id) && await access("text", id, "touch") === 1;
+}
+export async function editTextShare(id: string, content: string | undefined, title?: string, language?: TextLanguage, expectedContentVersion?: string): Promise<TextShare | null> {
+  if (!textIdPattern.test(id)) return null;
+  if (content !== undefined) checkedString(content, "text content", TEXT_MAX_SIZE);
   title = checkedTextTitle(title);
   if (language !== undefined && !isTextLanguage(language)) throw new ShareValidationError("Invalid text format");
-  return read<TextShare>("text", id, true, content, "", title, language);
+  const patch = { content, title, language, expectedVersion: expectedContentVersion, nextVersion: randomUUID() };
+  const raw = await access("text", id, "edit", "", JSON.stringify(patch));
+  if (raw === -1) throw new ShareConflictError("This text has changed since it was opened");
+  return typeof raw === "string" ? JSON.parse(raw) as TextShare : null;
 }
 /** Cancelling a fresh editor can never delete a text saved by another tab. */
 export async function cancelTextDraft(id: string): Promise<boolean> {
   if (!/^[a-f\d-]{36}$/i.test(id)) return false;
   return await redis.eval(cancelTextDraftLua, 1, recordKey("text", id), PREFIX, id) === 1;
 }
-export async function resolveToken(token: string, touch = false): Promise<
-  { type: "file"; share: FileShare } | { type: "text"; share: TextShare } | null
-> {
+type TokenResult<T> = { type: "file"; share: FileShare } | { type: "text"; share: T } | null;
+export function resolveToken(token: string, touch?: boolean): Promise<TokenResult<TextShare>>;
+export function resolveToken(token: string, touch: boolean, referenceOnly: true): Promise<TokenResult<Pick<TextShare, "id">>>;
+export async function resolveToken(token: string, touch = false, referenceOnly = false): Promise<TokenResult<Pick<TextShare, "id">>> {
   if (!/^\d{1,6}$/.test(token)) return null;
   const raw = await redis.get(`${PREFIX}token:${token}`);
   if (!raw) return null;
   const mapping = JSON.parse(raw) as { kind: ShareKind; id: string };
   if (mapping.kind === "file") {
-    const share = await read<FileShare>("file", mapping.id, touch, undefined, token);
+    const share = await read<FileShare>("file", mapping.id, touch, token);
     return share?.token === token ? { type: "file", share } : null;
   }
   if (mapping.kind === "text") {
-    const share = await read<TextShare>("text", mapping.id, touch, undefined, token);
+    if (referenceOnly) {
+      const found = await access("text", mapping.id, touch ? "touch" : "inspect", token);
+      return found === 1 ? { type: "text", share: { id: mapping.id } } : null;
+    }
+    const share = await read<TextShare>("text", mapping.id, touch, token);
     return share?.token === token ? { type: "text", share } : null;
   }
   return null;
