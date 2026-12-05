@@ -10,6 +10,14 @@ on:
 permissions:
   contents: read
 
+# Serialize the complete build-to-release sequence for production pushes.
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'w2w-production' || format('w2w-validation-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+env:
+  W2W_IMAGE_REPOSITORY: ${{ vars.W2W_IMAGE_REPOSITORY || 'zheyuanwei/w2w' }}
+
 jobs:
   verify:
     if: github.event_name == 'pull_request'
@@ -83,19 +91,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  deploy:
+  build:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    # PR validation must not occupy or replace a queued production release.
-    concurrency:
-      group: w2w-production
-      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      DEPLOY_SERVER: ${{ vars.DEPLOY_SERVER }}
-      DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
-      RELEASE_HEALTH_URL: ${{ vars.RELEASE_HEALTH_URL }}
-      W2W_IMAGE_REPOSITORY: ${{ vars.W2W_IMAGE_REPOSITORY || 'zheyuanwei/w2w' }}
+    outputs:
+      verified_revision: ${{ steps.publish.outputs.verified_revision }}
+      image_digest: ${{ steps.publish.outputs.image_digest }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v6
@@ -103,36 +105,6 @@ jobs:
         with:
           python-version: '3.8.18'
           update-environment: false
-
-      - name: Validate deployment configuration and SSH access
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          missing_configuration=0
-          for name in DEPLOY_SERVER DEPLOY_DIR RELEASE_HEALTH_URL DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS DOCKERHUB_USERNAME DOCKERHUB_TOKEN; do
-            if [[ -z ${!name} ]]; then
-              echo "::error::Configure the required Actions variable or secret: $name"
-              missing_configuration=1
-            fi
-          done
-          if (( missing_configuration )); then
-            echo '::error::Set variables under repository Actions Variables and credentials under Repository secrets. This job does not select a GitHub Environment.'
-            exit 1
-          fi
-          [[ "$DEPLOY_SERVER" =~ ^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$ ]] || { echo '::error::DEPLOY_SERVER must be user@hostname or user@IP'; exit 1; }
-          [[ "$DEPLOY_DIR" == /* ]] || { echo '::error::DEPLOY_DIR must be an absolute path'; exit 1; }
-          [[ "$RELEASE_HEALTH_URL" == https://* ]] || { echo '::error::RELEASE_HEALTH_URL must use HTTPS'; exit 1; }
-          install -d -m 700 "$HOME/.ssh"
-          umask 077
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/id_ed25519"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          ssh-keygen -l -f "$HOME/.ssh/known_hosts" > /dev/null
-          ssh-keygen -F "${DEPLOY_SERVER#*@}" -f "$HOME/.ssh/known_hosts" > /dev/null
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$DEPLOY_SERVER" true
 
       - uses: actions/setup-node@v4
         with:
@@ -194,18 +166,61 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Publish verified image and select immutable digest
+        id: publish
         run: |
           set -euo pipefail
           ./deploy-auto.sh publish
-          release_image=$(docker image inspect --format '{{json .RepoDigests}}' "$W2W_IMAGE_REPOSITORY:$GITHUB_SHA" |
-            node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const d=JSON.parse(s).find(x=>x.startsWith(process.argv[1]+"@sha256:"));if(!d)throw new Error("Published digest not found");process.stdout.write(d)})' "$W2W_IMAGE_REPOSITORY")
-          printf 'RELEASE_IMAGE=%s\n' "$release_image" >> "$GITHUB_ENV"
+          verified_revision=$(cat "$(git rev-parse --git-path w2w-release-verified)")
+          [[ "$verified_revision" == "$GITHUB_SHA" ]]
+          references=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$W2W_IMAGE_REPOSITORY:$GITHUB_SHA")
+          while IFS= read -r reference; do
+            digest=${reference#"$W2W_IMAGE_REPOSITORY"@}
+            if [[ "$reference" == "$W2W_IMAGE_REPOSITORY@$digest" && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              printf 'verified_revision=%s\nimage_digest=%s\n' "$verified_revision" "$digest" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done <<< "$references"
+          echo '::error::No published digest matched the configured repository'
+          exit 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate published release
+        env:
+          VERIFIED_REVISION: ${{ needs.build.outputs.verified_revision }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.image_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$VERIFIED_REVISION" == "$GITHUB_SHA" && "$VERIFIED_REVISION" == "$(git rev-parse HEAD)" ]]
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          # Transfer the successful build's verification marker to this clean checkout.
+          printf '%s\n' "$VERIFIED_REVISION" > "$(git rev-parse --git-path w2w-release-verified)"
+          printf 'RELEASE_IMAGE=%s@%s\n' "$W2W_IMAGE_REPOSITORY" "$IMAGE_DIGEST" >> "$GITHUB_ENV"
 
       - name: Release with automatic maintenance and verify public HTTPS version
         env:
+          DEPLOY_SERVER: ${{ vars.DEPLOY_SERVER }}
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          RELEASE_HEALTH_URL: ${{ vars.RELEASE_HEALTH_URL }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           W2W_RELEASE_APPROVED: '1'
-        run: ./deploy-auto.sh release
-
-      - name: Remove runner SSH credentials
-        if: always()
-        run: rm -f "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_SSH_KEY:?Set the DEPLOY_SSH_KEY secret}"
+          : "${DEPLOY_KNOWN_HOSTS:?Set the DEPLOY_KNOWN_HOSTS variable}"
+          install -d -m 700 "$HOME/.ssh"
+          umask 077
+          trap 'rm -f -- "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/id_ed25519"
+          unset DEPLOY_SSH_KEY
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          ssh-keygen -F "${DEPLOY_SERVER#*@}" -f "$HOME/.ssh/known_hosts" > /dev/null
+          ./deploy-auto.sh release

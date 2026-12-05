@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -172,6 +173,26 @@ class OfflineRelease(AUTO.AutoRelease):
         self.runtime.reference = self.args.image
         self.runtime.default = self.args.image
         return 0, {"status": "released"}
+
+
+class ComposeTemplateTests(unittest.TestCase):
+    def test_proxy_matches_maintenance_preflight(self):
+        if not shutil.which("docker") or subprocess.run(
+                ["docker", "compose", "version"], capture_output=True).returncode:
+            self.skipTest("Docker Compose v2 is required to render the template")
+        compose = HERE.parents[1] / "remix/docker-compose.yml"
+        settings = {
+            "PATH": os.environ["PATH"], "HOME": str(Path.home()),
+            "TRUSTED_PROXY_CIDRS": "192.0.2.2/32", "SESSION_SECRET": "x" * 32,
+            "VIRTUAL_HOST": "example.test", "VIRTUAL_PORT": "3000",
+            "LETSENCRYPT_HOST": "example.test", "LETSENCRYPT_EMAIL": "ops@example.test",
+        }
+        model = subprocess.run(
+            ["docker", "compose", "--env-file", os.devnull, "-f", str(compose), "config", "--format", "json"],
+            check=True, capture_output=True, text=True, env=settings)
+        proxy = json.loads(model.stdout)["services"]["nginx-proxy"]
+        self.assertEqual(proxy["image"], MAINTENANCE.IMAGE)
+        self.assertEqual(proxy["environment"]["TRUST_DOWNSTREAM_PROXY"], "false")
 
 
 class TransactionTests(unittest.TestCase):
