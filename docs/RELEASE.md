@@ -17,15 +17,16 @@ The release controller temporarily installs an owned nginx maintenance hook.
 
 `.github/workflows/deploy.yml` runs on pushes to `main`, or through **Actions →
 Deploy W2W → Run workflow** with `main` selected. It validates the exact commit,
-builds an image, checks it with disposable Redis, publishes its commit tag, and
-deploys the resulting immutable digest with the existing backup/rollback and
-internal/public health checks and automatic maintenance window. Only one production run proceeds at a time; an
-active release is not cancelled by a new push. Merging into `main` therefore
+builds an image, checks it with disposable Redis and publishes its commit tag.
+A fresh runner checks out the same commit and checks the verified revision and
+registry digest from the successful build job. It then uses the deployment key to
+release that digest through the automatic maintenance window, backup and health
+checks. The production concurrency group covers both jobs. Merging into `main`
 authorizes an automatic production release.
 Pull requests targeting `main` run the application validation and shell syntax
 checks without deployment credentials; they never publish or change the server.
-Both jobs run the controller/transport unit suite on Python 3.8.18, matching the
-production Python minor version instead of relying only on the runner default.
+PR verification and the production build run the controller/transport unit suite
+on Python 3.8.18, matching the production Python minor version.
 `W2W_TEST_PYTHON` selects that test interpreter without changing npm's build
 toolchain or the server runtime.
 
@@ -51,8 +52,9 @@ Configure these repository **Actions secrets**:
 Verify the SSH host fingerprint through an existing trusted connection or the
 server console before saving `DEPLOY_KNOWN_HOSTS`; an unverified `ssh-keyscan`
 result alone does not establish trust. Store the private deployment key only in
-Secrets, never in a variable, source file or log. CI fails before building when
-required configuration or SSH access is missing. A DNS/IP change on the same
+Secrets, never in a variable, source file or log. Only the final release step
+receives this key. If SSH configuration is missing, the image can be published
+but deployment fails before the server is changed. A DNS/IP change on the same
 host normally keeps the same host key; a replacement host requires independently
 verifying its new key and updating the pinned record.
 
@@ -79,8 +81,10 @@ require `DEPLOY_SERVER`.
   it). Other values may use single-line dotenv quoting; multiline values and
   alternate `COMPOSE_FILE`, `COMPOSE_ENV_FILES` or `COMPOSE_DISABLE_ENV_FILE`
   assignments in the shell or `.env` are unsupported and stop before rollout.
-- Configure `TRUSTED_PROXY_CIDRS` with the verified immediate nginx proxy IPs
-  or CIDRs. The application defaults to trusting no forwarding headers; aliases,
+- The production Compose template pins the nginx-proxy digest checked by the
+  maintenance controller and sets `TRUST_DOWNSTREAM_PROXY=false`. Configure
+  `TRUSTED_PROXY_CIDRS` with the running proxy's verified IPv4 address and a
+  `/32` prefix, as required by maintenance preflight. The application defaults to trusting no forwarding headers; aliases,
   wildcards and all-address ranges are rejected. Verify nginx overwrites
   `X-Forwarded-Proto` and `X-Forwarded-Host`. Recheck this configuration if proxy
   addresses change. Do not use a broad private range as a convenience exception.
