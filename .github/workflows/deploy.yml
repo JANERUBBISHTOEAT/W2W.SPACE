@@ -93,7 +93,7 @@ jobs:
           retention-days: 14
 
   build:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
@@ -145,29 +145,21 @@ jobs:
             -e REDIS_HOST="$redis" -e REDIS_PORT=6379 \
             -e SESSION_SECRET="$(openssl rand -hex 32)" \
             "$W2W_IMAGE_REPOSITORY:$GITHUB_SHA" > /dev/null
-          docker exec "$app" node --input-type=module -e '
-            const revision = process.argv[1];
-            for (let attempt = 0; attempt < 60; attempt++) {
-              try {
-                const response = await fetch("http://127.0.0.1:3000/health", {signal: AbortSignal.timeout(2000)});
-                const health = await response.json();
-                if (response.ok && health.status === "ok" && health.version === revision) {
-                  const home = await fetch("http://127.0.0.1:3000/");
-                  if (home.ok && (await home.text()).includes("id=\"sidebar\"")) process.exit(0);
-                }
-              } catch {}
-              await new Promise(resolve => setTimeout(resolve, 1000));
-            }
-            throw new Error("Image health/version or homepage smoke test failed");
-          ' "$GITHUB_SHA"
+          image="$W2W_IMAGE_REPOSITORY:$GITHUB_SHA"
+          docker image inspect --format 'Image size (bytes): {{.Size}}' "$image"
+          echo 'Largest five layers (bytes):'
+          docker image history --human=false --format '{{.Size}}' "$image" | sort -nr | sed -n '1,5p'
+          docker exec -i "$app" node --input-type=module - "$GITHUB_SHA" < remix/tests/image-smoke.mjs
 
       - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Publish verified image and select immutable digest
         id: publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
           ./deploy-auto.sh publish
@@ -185,6 +177,7 @@ jobs:
           exit 1
 
   deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
