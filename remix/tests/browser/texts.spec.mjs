@@ -127,6 +127,60 @@ test.beforeEach(async ({ context, application }) => {
   await localEditorAssets(context, application);
 });
 
+test("a text lookup stays available after filtering and respects navigation to another editor", async ({ page, application }) => {
+  const other = await createText(page, application);
+  await setContent(page, "My other text");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(textLink(page, other)).toBeVisible();
+  const created = await page.request.post(application.baseURL + "/api/new/text", {
+    data: { intent: "restore", content: "The shared text" },
+  });
+  expect(created.status()).toBe(201);
+  const found = await created.json();
+  const foundURL = `${application.baseURL}/texts/${found.id}`;
+  const open = page.getByRole("link", { name: "Open shared text" });
+  async function startLookup() {
+    await page.goto(application.baseURL + "/");
+    let lookup;
+    await page.route("**/api/new/token", route => { lookup = route; }, { times: 1 });
+    const input = page.getByRole("textbox", { name: "Share token" });
+    await input.fill(found.token);
+    await input.press("Enter");
+    await expect.poll(() => !!lookup).toBe(true);
+    const response = await lookup.fetch();
+    expect(await response.json()).toMatchObject({ type: "text", textId: found.id });
+    await expect(input).toHaveAttribute("aria-busy", "true");
+    return () => lookup.fulfill({ response });
+  }
+
+  const showFilteredResult = await startLookup();
+  await page.getByRole("searchbox", { name: "Search files" }).fill("notes");
+  const filteredURL = application.baseURL + "/?q=notes";
+  await expect(page).toHaveURL(filteredURL);
+  await showFilteredResult();
+  await expect(open).toBeVisible();
+  await expect(page.getByRole("button", { name: "Receive", exact: true })).toBeEnabled();
+  await expect(page.locator("#token-input-hint")).toHaveText("Open shared text");
+  await expect(page).toHaveURL(filteredURL);
+  await open.click();
+  await expect(page).toHaveURL(foundURL);
+
+  const showResultWhileLeaving = await startLookup();
+  let loader;
+  await page.route(application.baseURL + other.path + ".data*", route => { loader = route; }, { times: 1 });
+  await textLink(page, other).click();
+  await expect.poll(() => !!loader).toBe(true);
+  await showResultWhileLeaving();
+  await expect(open).toBeVisible();
+  await loader.continue();
+  await expect(page).toHaveURL(application.baseURL + other.path);
+  await editorReady(page);
+  expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe("My other text");
+
+  await page.goto(application.baseURL + "/?token=" + found.token);
+  await expect(page).toHaveURL(foundURL);
+});
+
 test("Cancel removes a new text and releases its token without creating history", async ({ page, application, redis }, testInfo) => {
   const text = await createText(page, application);
   const draftScreenshot = testInfo.outputPath("new-text-draft.png");
