@@ -69,10 +69,11 @@ export function putLocalFile(file: LocalFile): LocalFile {
   return file;
 }
 
-export function withFileHistoryLock<T>(change: () => T | Promise<T>): Promise<T> {
-  return typeof navigator !== "undefined" && navigator.locks
-    ? navigator.locks.request(LOCAL_FILES_KEY, change)
-    : Promise.resolve().then(change);
+export async function withFileHistoryLock<T>(change: () => T | Promise<T>): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return await navigator.locks.request(LOCAL_FILES_KEY, change);
+  }
+  return Promise.resolve().then(change);
 }
 
 /** Patch only the fields a user changed, preserving newer fields from another tab. */
