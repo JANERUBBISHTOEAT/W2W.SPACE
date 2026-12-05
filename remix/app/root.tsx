@@ -23,7 +23,7 @@ import textEditorStyles from "~/styles/text-editor.css?url";
 import sidebarStyles from "~/styles/sidebar.css?url";
 import "sonner/dist/styles.css";
 import { useEffect, useRef } from "react";
-import { refreshLocalFileShares, useLocalFiles } from "~/utils/files.local";
+import { listLocalFiles, refreshLocalFileShares, useLocalFiles } from "~/utils/files.local";
 import type { PublicShare } from "~/utils/files.local";
 import { setTextAvailability, useLocalTexts } from "~/utils/texts.local";
 import { getTextTitle } from "~/utils/text-title";
@@ -63,6 +63,7 @@ export default function App() {
     async function refresh() {
       const pending = ids.filter(id => !checkedFiles.current.has(id));
       const results = new Map<string, PublicShare | null>();
+      const atRequest = new Map(listLocalFiles().map(file => [file.shareId ?? file.id, file]));
       for (let start = 0; start < pending.length; start += 40) {
         const batch = pending.slice(start, start + 40);
         try {
@@ -77,7 +78,8 @@ export default function App() {
         if (controller.signal.aborted) return;
       }
       if (!controller.signal.aborted && results.size) {
-        refreshLocalFileShares(results);
+        try { refreshLocalFileShares(results, atRequest); }
+        catch { return; }
         for (const id of results.keys()) checkedFiles.current.add(id);
       }
     }
