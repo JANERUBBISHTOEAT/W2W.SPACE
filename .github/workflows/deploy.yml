@@ -146,12 +146,23 @@ jobs:
       - uses: docker/setup-buildx-action@v3
         if: *build_image
 
-      - name: Verify exact commit and build image
+      - name: Verify exact commit
         if: *build_image
         env:
           W2W_TEST_PYTHON: ${{ steps.server-python.outputs.python-path }}
-          W2W_REUSE_DEPLOYED_RUNTIME: '1'
-        run: ./deploy-auto.sh build
+        run: ./deploy-auto.sh verify
+
+      - uses: docker/login-action@v3
+        if: steps.main.outputs.current == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build verified image
+        if: *build_image
+        env:
+          W2W_REUSE_DEPLOYED_RUNTIME: ${{ steps.main.outputs.current == 'true' && '1' || '0' }}
+        run: ./deploy-auto.sh build-verified
 
       - name: Smoke test the image with disposable Redis
         if: *build_image
@@ -176,12 +187,6 @@ jobs:
           echo 'Largest five layers (bytes):'
           docker image history --human=false --format '{{.Size}}' "$image" | sort -nr | sed -n '1,5p'
           docker exec -i "$app" node --input-type=module - "$GITHUB_SHA" < remix/tests/image-smoke.mjs
-
-      - uses: docker/login-action@v3
-        if: steps.main.outputs.current == 'true'
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Publish verified image and select immutable digest
         id: publish
