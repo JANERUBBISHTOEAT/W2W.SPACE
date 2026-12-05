@@ -199,10 +199,12 @@ test("metadata-only saves retain a newer body and conflicting body saves retain 
   await save(page);
   await expect.poll(async () => (await stored()).content).toBe("Another confirmed save");
   await save(second);
-  await expect(second.getByRole("alert")).toContainText("Someone else saved a newer version");
+  const conflict = second.getByRole("alert", { name: "Text save conflict", exact: true });
+  await expect(conflict).toBeVisible();
+  await expect(conflict).toContainText("Someone else saved a newer version");
   expect(await body(second)).toBe("Unsaved second tab edits");
   expect((await stored()).content).toBe("Another confirmed save");
-  await second.getByRole("button", { name: "Load latest body" }).click();
+  await conflict.getByRole("button", { name: "Load latest body" }).click();
   await expect.poll(() => body(second)).toBe("Another confirmed save");
   await second.close();
 });
