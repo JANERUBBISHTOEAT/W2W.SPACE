@@ -1,9 +1,9 @@
-import { readBoundedForm } from "~/utils/request-body.server";
+import { readFileShareForm } from "~/utils/request-body.server";
 import { type ActionFunctionArgs } from "react-router";
 import { accessShare, publishShare, resolveToken, ShareValidationError } from "~/utils/share.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const form = await readBoundedForm(request);
+  const form = await readFileShareForm(request);
   const intent = form.get("intent");
   try {
     if (intent === "acquireToken") {

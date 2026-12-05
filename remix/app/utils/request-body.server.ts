@@ -1,10 +1,13 @@
-import { FIELD_MAX_SIZE, TEXT_MAX_SIZE } from "./constants";
+import { FIELD_MAX_SIZE, MAGNET_MAX_SIZE, TEXT_MAX_SIZE } from "./constants";
+
+function tooLarge() {
+  return new Response("Request body is too large", { status: 413, headers: { Connection: "close" } });
+}
 
 /** Bound the actual wire bytes, including when a client omits Content-Length. */
 export async function readBoundedBody(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   if (Number(request.headers.get("Content-Length")) > limit) {
-    void request.body?.cancel().catch(() => {});
-    throw new Response("Request body is too large", { status: 413 });
+    throw tooLarge();
   }
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
@@ -16,8 +19,8 @@ export async function readBoundedBody(request: Request, limit: number): Promise<
       if (done) break;
       const nextLength = length + value.byteLength;
       if (nextLength > limit) {
-        void reader.cancel().catch(() => {});
-        throw new Response("Request body is too large", { status: 413 });
+        // Stop pulling. The HTTP boundary closes incomplete uploads after sending the 413.
+        throw tooLarge();
       }
       if (nextLength > body.byteLength) {
         const grown = new Uint8Array(Math.min(limit, Math.max(nextLength, body.byteLength * 2)));
@@ -48,6 +51,10 @@ export async function readBoundedForm(request: Request, fieldBytes = 8 * FIELD_M
   } catch {
     throw new Response("Malformed form data", { status: 400 });
   }
+}
+
+export function readFileShareForm(request: Request) {
+  return readBoundedForm(request, MAGNET_MAX_SIZE + 4 * FIELD_MAX_SIZE);
 }
 
 export function readTextSaveForm(request: Request) {

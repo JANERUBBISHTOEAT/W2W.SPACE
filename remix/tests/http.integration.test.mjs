@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createConnection } from "node:net";
 import Redis from "ioredis";
+import createTorrent from "create-torrent";
+import parseTorrent, { toMagnetURI } from "parse-torrent";
+import { FIELD_MAX_SIZE, MAGNET_MAX_SIZE } from "../app/utils/constants.ts";
 import { createRequire } from "node:module";
 import test from "node:test";
 import {
@@ -315,6 +319,64 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal(preserved.token, draft.token);
     assert.equal((await reader(`/token/${draft.token}`)).headers.get("location"), text.path);
     assert.equal(await redis.exists(`w2w:v2:share:text:${text.id}`, `w2w:v2:token:${draft.token}`), 2);
+  });
+
+  await t.test("file publishing accepts percent-encoded filenames with default torrent trackers", async () => {
+    const bytes = Buffer.from("abc");
+    const name = "文".repeat(83) + ".txt";
+    const metainfo = await new Promise((resolve, reject) => {
+      createTorrent(bytes, { name }, (error, result) => error ? reject(error) : resolve(result));
+    });
+    const parsed = await parseTorrent(metainfo);
+    const original = toMagnetURI(parsed);
+    assert(Buffer.byteLength(original) > FIELD_MAX_SIZE);
+    assert(original.includes(encodeURIComponent(name)));
+    assert(new URL(original).searchParams.getAll("tr").length > 1);
+    for (const [route, intent] of [["/api/new/token", "acquireToken"], ["/api/files", "publish"], ["/api/new/file", "publish"]]) {
+      for (const fields of [new URLSearchParams(), new FormData()]) {
+        fields.set("intent", intent);
+        fields.set("magnet", original);
+        const publish = () => fetch(app.baseURL + route, { method: "POST", body: fields, redirect: "manual" });
+        const response = await publish();
+        assert.equal(response.status, 200);
+        const { share } = await response.json();
+        assert.equal(share.filename, name);
+        assert.equal(share.id, parsed.infoHash);
+        assert.equal(share.magnet, original);
+
+        const prefix = original + "&ws=https://example.org/";
+        const atLimit = prefix.padEnd(MAGNET_MAX_SIZE, "x");
+        fields.set("magnet", atLimit);
+        assert.equal((await publish()).status, 200);
+        fields.set("magnet", atLimit + "x");
+        assert.equal((await publish()).status, 400);
+        fields.set("magnet", "magnet:?xt=urn:btih:" + parsed.infoHash + "&dn=" + "x".repeat(FIELD_MAX_SIZE + 1));
+        assert.equal((await publish()).status, 400);
+      }
+    }
+  });
+
+  await t.test("partial oversized uploads receive 413 and the server closes the connection", async () => {
+    const { hostname, port } = new URL(app.baseURL);
+    const chunk = "x".repeat(2048);
+    for (const partial of ["Content-Length: 99999\r\n\r\nx", `Transfer-Encoding: chunked\r\n\r\n800\r\n${chunk}\r\n`]) {
+      // Do not finish the upload. A server waiting for EOF, or a premature
+      // socket.destroy() before sending the response, must fail this check.
+      const response = await new Promise((resolve, reject) => {
+        const socket = createConnection({ host: hostname, port: Number(port) });
+        let received = "";
+        socket.setEncoding("utf8");
+        socket.setTimeout(5000, () => socket.destroy(new Error("Server did not close the rejected upload")));
+        socket.on("error", reject);
+        socket.on("data", bytes => { received += bytes; });
+        socket.on("end", () => resolve(received));
+        socket.on("connect", () => {
+          socket.write("POST /api/texts/status HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nContent-Type: application/json\r\n" + partial);
+        });
+      });
+      assert.match(response, /^HTTP\/1\.1 413\b/);
+      assert.match(response, /Request body is too large/);
+    }
   });
 
   await t.test("malformed identities and unsafe metadata are rejected", async () => {
