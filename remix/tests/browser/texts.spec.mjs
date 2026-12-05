@@ -486,9 +486,7 @@ test("expired text stays in personal history until explicitly removed, even if d
   const status = await page.request.post(application.baseURL + "/api/texts/status", { data: { ids: [text.id] } });
   expect(await status.json()).toEqual({ missing: [] });
   expect(await redis.pttl(key)).toBeLessThanOrEqual(8000);
-  await redis.pexpire(key, 1);
-  await redis.pexpire(token, 1);
-  await expect.poll(() => redis.exists(key, token)).toBe(0);
+  expect(await redis.del(key, token)).toBe(2);
 
   const checkUrl = "**/api/texts/status";
   await page.route(checkUrl, route => route.fulfill({ status: 503, json: { error: "Temporarily unavailable" } }));
@@ -585,10 +583,11 @@ test("the original Deleted page and expired file records share one view", async 
   });
   await page.goto(application.baseURL + path);
   await expect(page.getByRole("button", { name: "Seed" })).toBeVisible();
+  // Seed is available from cached history. Receive appears after the access request renews the share.
+  await expect(page.getByRole("button", { name: "Receive file" })).toBeVisible();
 
   const key = `w2w:v2:share:file:${id}`;
-  await redis.pexpire(key, 1);
-  await expect.poll(() => redis.exists(key)).toBe(0);
+  expect(await redis.del(key)).toBe(1);
   await page.reload();
   const sidebarFile = page.locator(`#sidebar nav a[href="${path}"]`);
   await expect(sidebarFile).toHaveAccessibleName(/expired/i);
@@ -624,8 +623,7 @@ test("an expired saved text is restored in a new share after browser reload", as
   });
   await expect(page).toHaveTitle("A recoverable note");
   const key = `w2w:v2:share:text:${text.id}`;
-  await redis.pexpire(key, 1);
-  await expect.poll(() => redis.exists(key)).toBe(0);
+  expect(await redis.del(key)).toBe(1);
   await page.reload();
   const restore = page.getByRole("button", { name: "Restore and share" });
   await expect(restore).toBeEnabled();
@@ -647,8 +645,7 @@ test("an expired saved text is restored in a new share after browser reload", as
     title: "A recoverable note", content: "const backup = 'local';", language: "javascript",
   });
   await expect.poll(() => storedTextBackup(page, restored.id)).toMatchObject({ content: "const backup = 'local';" });
-  await redis.pexpire(`w2w:v2:share:text:${restored.id}`, 1);
-  await expect.poll(() => redis.exists(`w2w:v2:share:text:${restored.id}`)).toBe(0);
+  expect(await redis.del(`w2w:v2:share:text:${restored.id}`)).toBe(1);
   await page.reload();
   await expect(restore).toBeEnabled();
   await page.getByRole("button", { name: "Delete Permanently" }).click();

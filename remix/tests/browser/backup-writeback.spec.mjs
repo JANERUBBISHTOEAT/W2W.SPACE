@@ -46,8 +46,7 @@ for (const expire of [false, true]) test(`deletion in another tab invalidates a 
     await expect(page).toHaveURL(app.baseURL + "/");
     await expect(B.getByText("This file is not in this browser.")).toBeVisible();
     if (expire) {
-      await redis.pexpire(shareKey, 1);
-      await expect.poll(() => redis.exists(shareKey)).toBe(0);
+      expect(await redis.del(shareKey)).toBe(1);
     }
     await page.evaluate(() => {
       localStorage.setItem("w2w.files.v1", JSON.stringify([{
