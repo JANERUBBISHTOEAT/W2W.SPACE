@@ -38,7 +38,16 @@ if (process.env.DOCKER_HOST !== 'unix:///var/run/docker.sock' ||
 }
 state.commands.push(args);
 save();
-if (args[0] === 'compose') {
+if (args[0] === 'pull' && state.pullError) process.exit(state.pullError);
+if (args[0] === 'info') {
+  if (state.diagnosticsFail) process.exit(42);
+  if (args[1] !== '--format' || args[2] !== '{{.DockerRootDir}}') process.exit(71);
+  output(process.cwd());
+} else if (args[0] === 'system' && args[1] === 'df') {
+  if (state.diagnosticsFail) process.exit(42);
+  if (args.includes('-v') || args.includes('--verbose')) process.exit(71);
+  output('Images 10GB 1GB');
+} else if (args[0] === 'compose') {
   if (args[1] === 'version') output('Docker Compose fixture');
   else if (args[1] === 'config') {
     const image = selected();
@@ -166,6 +175,24 @@ test("release and manual rollback select the local daemon despite inherited endp
   const rolledBack = await app.run("rollback", await app.record());
   assert.equal(rolledBack.code, 0, rolledBack.stderr);
 });
+
+for (const diagnosticsFail of [false, true]) {
+  test(`failed image pull keeps its exit code when capacity probes ${diagnosticsFail ? "fail" : "succeed"}`, platform, async (t) => {
+    const app = await fixture(t, { pullError: 37, diagnosticsFail });
+    const released = await app.release();
+    assert.equal(released.code, 37);
+    assert.match(released.stderr, /deployment available_bytes=-?\d+ available_inodes=(?:\d+|-)/);
+    assert.match(released.stderr, /containerd (?:available_bytes=|capacity unavailable)/);
+    assert.match(released.stderr, diagnosticsFail ? /docker-root capacity unavailable/ : /docker-root available_bytes=/);
+    assert.match(released.stderr, diagnosticsFail ? /Docker storage summary unavailable/ : /Images 10GB 1GB/);
+    assert(!released.stderr.includes(app.composeDirectory));
+    assert(!released.stderr.includes("/var/lib/containerd"));
+    assert(!released.stderr.includes("synthetic-private-value"));
+    const { commands } = await app.state();
+    assert.deepEqual(commands.slice(commands.findIndex(args => args[0] === "pull") + 1).map(args => args[0]), ["info", "system"]);
+    assert.equal(await app.env(), originalEnv);
+  });
+}
 
 for (const [failure, code] of [["check", 23], ["copy", 24]]) {
   test(`snapshot ${failure} failure cleans temporary files and preserves its exit code`, platform, async (t) => {
