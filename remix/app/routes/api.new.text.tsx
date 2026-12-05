@@ -23,7 +23,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         return Response.json({ error: "Invalid text backup" }, { status: 400 });
       }
       const text = await createTextShare(value.content, { title: value.title, language: value.language });
-      return Response.json({ id: text.id, token: text.token, title: getTextTitle(text), lastAccessedAt: text.lastAccessedAt },
+      return Response.json({ id: text.id, token: text.token, title: getTextTitle(text), revision: text.revision ?? 0, lastAccessedAt: text.lastAccessedAt },
         { status: 201, headers: { "Cache-Control": "no-store" } });
     } catch (error) {
       if (error instanceof Response) return error;

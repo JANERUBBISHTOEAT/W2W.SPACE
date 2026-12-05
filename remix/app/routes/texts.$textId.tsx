@@ -10,17 +10,18 @@ import {
   useRevalidator,
   useSubmit,
 } from "react-router";
-import { useEffect, useRef, useState, useCallback, type MutableRefObject } from "react";
+import { useEffect, useRef, useState, useCallback, useMemo, type MutableRefObject } from "react";
 import * as FormatSelect from "@radix-ui/react-select";
 import MonacoEditor from "~/components/MonacoEditor";
 import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
 import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from "~/utils/text.server";
+import { useEditorLines } from "~/utils/use-editor-lines";
 import { getTextTitle } from "~/utils/text-title";
 import { readTextSaveForm } from "~/utils/request-body.server";
 import { ShareConflictError, ShareValidationError } from "~/utils/share.server";
 import { isTextLanguage, textLanguages, type TextLanguage } from "~/utils/text-language";
-import { deleteBackup, getBackup, saveBackup, useBackupAvailability, type TextBackup } from "~/utils/share-backups";
+import { deleteBackup, getBackup, saveTextBackup, useBackupAvailability, type TextBackup } from "~/utils/share-backups";
 import { forgetText, getLocalText, rememberText, setTextAvailability, useLocalTexts, type TextSummary } from "~/utils/texts.local";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
@@ -66,7 +67,7 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
       return data(text
         ? { success: true, message: "Saved successfully", text: {
           id: text.id, token: text.token, lastAccessedAt: text.lastAccessedAt,
-          title: getTextTitle(text),
+          title: getTextTitle(text), revision: text.revision ?? 0,
         } }
         : { success: false, expired: true, message: "This text share has expired" }, { status: text ? 200 : 404 });
     }
@@ -100,7 +101,7 @@ function TextSession({ text, textId }: { text: LoadedText | null; textId: string
 async function publishCopy(copy: TextBackup): Promise<TextSummary> {
   const response = await fetch("/api/new/text", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ intent: "restore", ...copy }), signal: AbortSignal.timeout(30000),
+    body: JSON.stringify({ intent: "restore", content: copy.content, title: copy.title, language: copy.language }), signal: AbortSignal.timeout(30000),
   });
   if (!response.ok) throw new Error("Could not republish this text. Your copy was kept.");
   return response.json();
@@ -147,12 +148,18 @@ function ExpiredText({ textId }: { textId: string }) {
       const copy = await getBackup("text", textId);
       if (!copy) throw new Error("No local copy in this browser.");
       const restored = await publishCopy(copy);
-      await saveBackup("text", restored.id, copy);
-      rememberText(restored);
-      await deleteBackup("text", textId);
-      forgetText(textId);
+      try {
+        // The new share starts its own revision history. Retain the source
+        // backup until the new document has both a backup and a history entry.
+        await saveTextBackup(restored.id, copy, restored.revision ?? 0);
+        rememberText(restored);
+        await deleteBackup("text", textId);
+        forgetText(textId);
+        toast.success("Text restored with a new share link.");
+      } catch {
+        toast.warning("Text restored. Browser storage could not finish updating your local copies.");
+      }
       navigate(`/texts/${restored.id}`);
-      toast.success("Text restored with a new share link.");
     } : undefined}
   />;
 }
@@ -178,7 +185,9 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
   const [editedLanguage, setEditedLanguage] = useState<TextLanguage | null>(null);
   const language = editedLanguage ?? text.language ?? "markdown";
   const [editedTitle, setEditedTitle] = useState<string | null>(null);
-  const title = editedTitle ?? getTextTitle(text);
+  const savedTitle = useMemo(() => getTextTitle(text), [text]);
+  const title = editedTitle ?? savedTitle;
+  const { lineCount, onMount } = useEditorLines();
   useEffect(() => {
     pending.current = bodyEdit || editedTitle !== null || editedLanguage !== null
       ? { content, title: editedTitle ?? text.title, language: editedLanguage ?? text.language }
@@ -186,13 +195,18 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
   }, [pending, bodyEdit, content, text.title, text.language, editedTitle, editedLanguage]);
   useEffect(() => {
     if (text.draft) return;
-    const summary = { id: text.id, title: getTextTitle(text), token: text.token, lastAccessedAt: text.lastAccessedAt };
+    const summary = { id: text.id, title: savedTitle, revision: text.revision ?? 0, token: text.token, lastAccessedAt: text.lastAccessedAt };
+    let historyWritten = true;
     try { rememberText(summary); }
-    catch { return; }
-    void saveBackup("text", text.id, { content: text.content, title: text.title, language: text.language })
-      .then(() => { if (!getLocalText(text.id)) rememberText(summary); })
-      .catch(() => toast.error("Could not back up this text in this browser."));
-  }, [text]);
+    catch { historyWritten = false; }
+    void saveTextBackup(text.id, { content: text.content, title: text.title, language: text.language }, summary.revision)
+      .then(() => {
+        if (historyWritten && !getLocalText(text.id)) {
+          try { rememberText(summary); }
+          catch { /* The history store reports its own write failures. */ }
+        }
+      }, () => toast.error("Could not back up this text in this browser."));
+  }, [text, savedTitle]);
   useEffect(() => {
     // Loaders can run for revalidation and prefetch. Only a mounted document
     // counts as a reader; background loader requests never extend its TTL.
@@ -345,7 +359,7 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
             <input
               type="text"
               value={title}
-              onChange={(event) => setEditedTitle(event.target.value === getTextTitle(text) ? null : event.target.value)}
+              onChange={(event) => setEditedTitle(event.target.value === savedTitle ? null : event.target.value)}
               disabled={busy}
               maxLength={80}
               aria-label="Text filename"
@@ -409,6 +423,7 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
             language={language}
             value={content}
             theme="vs"
+            onMount={onMount}
             onChange={handleEditorChange}
             loading={<div className="editor-loading">Loading Editor...</div>}
             options={{
@@ -435,7 +450,7 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
       </div>
 
       <div id="text-editor-footer">
-        Total Characters: {content.length} | Lines: {content.split("\n").length}
+        Total Characters: {content.length} | Lines: {lineCount ?? "…"}
       </div>
     </div>
   );

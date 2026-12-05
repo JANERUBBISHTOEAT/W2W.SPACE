@@ -3,6 +3,7 @@ import { toast } from "sonner";
 
 export interface TextSummary {
   id: string;
+  revision?: number;
   token: string;
   title: string;
   lastAccessedAt: string;
@@ -18,7 +19,8 @@ const changeEvent = "w2w:texts-changed";
 
 function summary(text: TextSummary): TextSummary {
   // Text content and any server-only fields never enter browser history.
-  return { id: text.id, token: text.token, title: text.title, lastAccessedAt: text.lastAccessedAt };
+  return { id: text.id, token: text.token, title: text.title, lastAccessedAt: text.lastAccessedAt,
+    ...(typeof text.revision === "number" && Number.isSafeInteger(text.revision) && text.revision >= 0 ? { revision: text.revision } : {}) };
 }
 
 export function listLocalTexts(): LocalText[] {
@@ -50,6 +52,7 @@ export function getLocalText(id: string) {
 export function rememberText(text: TextSummary): LocalText {
   const texts = listLocalTexts();
   const index = texts.findIndex((entry) => entry.id === text.id);
+  if (index >= 0 && (texts[index].revision ?? -1) > (text.revision ?? -1)) return texts[index];
   const record: LocalText = {
     ...summary(text),
     createdAt: index >= 0 ? texts[index].createdAt : new Date().toISOString(),

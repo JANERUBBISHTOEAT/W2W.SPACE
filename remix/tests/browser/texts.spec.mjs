@@ -1,3 +1,5 @@
+import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
 import { test as base, expect } from "@playwright/test";
 import Redis from "ioredis";
 import { startApplication } from "../helpers.mjs";
@@ -143,7 +145,10 @@ test("the standalone editor keeps its contents only in the current view", async 
   });
   await page.goto(application.baseURL + "/text-editor");
   await editorReady(page);
+  await setContent(page, marker + "\nsecond line\n");
+  await expect(page.locator("#text-editor-footer")).toContainText("Lines: 3");
   await setContent(page, marker);
+  await expect(page.locator("#text-editor-footer")).toContainText("Lines: 1");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].focus());
   await page.keyboard.press("Control+a");
@@ -476,7 +481,7 @@ test("an expired saved text is restored in a new share after browser reload", as
     const db = indexedDB.open("w2w.share-backups.v1");
     db.onerror = () => reject(db.error);
     db.onsuccess = () => {
-      const r = db.result.transaction("copies").objectStore("copies").get(`text:${id}`);
+      const r = db.result.transaction("copies").objectStore("copies").get(`text-copy:${id}`);
       r.onsuccess = () => { db.result.close(); resolve(r.result); };
       r.onerror = () => reject(r.error);
     };
@@ -543,4 +548,63 @@ test("an already-started text backup restores only its local sidebar entry after
   await expect(textLink(B, text)).toHaveCount(1);
   expect((await history(B)).filter(entry => entry.id === text.id)).toHaveLength(1);
   expect(JSON.parse(await redis.get(key))).toMatchObject({ content: "Writeback content" });
+});
+
+test("a legacy backup stays readable and an older writer cannot replace the current revision", async ({ page, application }) => {
+  await page.goto(application.baseURL + "/");
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL("../../app/utils/share-backups.ts", import.meta.url))],
+    bundle: true, platform: "browser", globalName: "backups", write: false,
+  });
+  await page.addScriptTag({ content: outputFiles[0].text });
+  const result = await page.evaluate(async () => {
+    const id = "ordered-test";
+    const legacyWrite = async (content) => {
+      const open = indexedDB.open("w2w.share-backups.v1", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("copies");
+      await new Promise((resolve, reject) => { open.onsuccess = resolve; open.onerror = reject; });
+      const tx = open.result.transaction("copies", "readwrite");
+      tx.objectStore("copies").put({ content }, `text:${id}`);
+      await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = reject; });
+      open.result.close();
+    };
+    await legacyWrite("legacy");
+    const legacy = await window.backups.getBackup("text", id);
+    await window.backups.saveTextBackup(id, { content: "updated" }, 2);
+    await window.backups.saveTextBackup(id, { content: "updated", title: "New name", language: "python" }, 3);
+    await window.backups.saveTextBackup(id, { content: "delayed" }, 1);
+    await legacyWrite("delayed older client");
+    return { legacy, latest: await window.backups.getBackup("text", id) };
+  });
+  expect(result.legacy).toEqual({ content: "legacy" });
+  expect(result.latest).toEqual({ content: "updated", title: "New name", language: "python", revision: 3 });
+});
+
+test("restore opens the published link even when browser history is full", async ({ page, application, redis }) => {
+  const text = await createText(page, application);
+  await setContent(page, "Keep my restored words");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(textLink(page, text)).toContainText("Keep my restored words");
+  await redis.del(`w2w:v2:share:text:${text.id}`, `w2w:v2:token:${text.token}`);
+  await page.reload();
+  const restore = page.getByRole("button", { name: "Restore and share" });
+  await expect(restore).toBeEnabled();
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "w2w.texts.v1") throw new DOMException("Storage full", "QuotaExceededError");
+      return write.call(this, key, value);
+    };
+  });
+  const publications = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === "/api/new/text") publications.push(req);
+  });
+  await restore.click();
+  await expect(page).not.toHaveURL(application.baseURL + text.path);
+  await editorReady(page);
+  const restoredId = new URL(page.url()).pathname.split("/").pop();
+  expect(JSON.parse(await redis.get(`w2w:v2:share:text:${restoredId}`)).content).toBe("Keep my restored words");
+  expect(publications).toHaveLength(1);
+  await expect(textLink(page, text)).toHaveCount(1);
 });

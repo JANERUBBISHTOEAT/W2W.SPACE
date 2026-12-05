@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { useEditorLines } from "~/utils/use-editor-lines";
 import MonacoEditor from "~/components/MonacoEditor";
 
 export default function TextEditor() {
+  const { lineCount, onMount } = useEditorLines();
   const [hasMounted, setHasMounted] = useState(false);
   const [content, setContent] = useState("# Welcome to Text Editor\n\nStart typing...");
   useEffect(() => {
@@ -29,6 +31,7 @@ export default function TextEditor() {
             defaultLanguage="markdown"
             value={content}
             theme="vs"
+            onMount={onMount}
             onChange={(value) => setContent(value ?? "")}
             loading={<div className="editor-loading">Loading Editor...</div>}
             options={{
@@ -52,7 +55,7 @@ export default function TextEditor() {
       </div>
 
       <div id="text-editor-footer">
-        Total Characters: {content.length} | Lines: {content.split("\n").length}
+        Total Characters: {content.length} | Lines: {lineCount ?? "…"}
       </div>
     </div>
   );

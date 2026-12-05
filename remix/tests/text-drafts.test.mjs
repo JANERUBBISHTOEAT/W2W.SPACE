@@ -35,7 +35,7 @@ test("new text drafts can be cancelled without deleting saved text", { timeout: 
     assert.equal(saved.token, draft.token);
     assert.equal(saved.content, draft.content);
     assert.equal('draft' in saved, false);
-    assert.deepEqual(Object.keys(saved).sort(), ['content','id','lastAccessedAt','token']);
+    assert.deepEqual(Object.keys(saved).sort(), ['content','id','lastAccessedAt','revision','token']);
     const before = await redis.get(key('text', saved.id));
     assert.equal(await cancelTextDraft(saved.id), false);
     assert.equal(await redis.get(key('text', saved.id)), before);
@@ -110,11 +110,18 @@ test("body revisions reject stale writers and metadata patches preserve newer co
     const original = await createTextShare('old');
     const updated = await editTextShare(original.id, 'new', undefined, undefined, '0');
     assert.ok(updated.contentVersion);
+    assert.equal(updated.revision, 1);
     const renamed = await editTextShare(original.id, undefined, 'renamed', undefined, '0');
     assert.equal(renamed.content, 'new');
     assert.equal(renamed.contentVersion, updated.contentVersion);
+    assert.equal(renamed.revision, 2);
+    const reformatted = await editTextShare(original.id, undefined, undefined, 'python');
+    assert.equal(reformatted.revision, 3);
+    assert.equal(reformatted.contentVersion, updated.contentVersion);
+    assert.equal((await accessTextShare(original.id)).revision, 3);
     await assert.rejects(() => editTextShare(original.id, 'stale', undefined, undefined, '0'), /changed/);
     assert.equal((await getTextShare(original.id)).content, 'new');
+    assert.equal((await getTextShare(original.id)).revision, 3);
     assert.equal((await editTextShare(original.id, '', undefined, undefined, updated.contentVersion)).content, '');
   `);
 });
