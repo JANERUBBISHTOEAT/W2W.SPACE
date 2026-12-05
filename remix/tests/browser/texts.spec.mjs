@@ -593,6 +593,44 @@ test("a legacy backup stays readable and an older writer cannot replace the curr
   expect(result.latest).toEqual({ content: "updated", title: "New name", language: "python", revision: 3 });
 });
 
+test("deleting an expired local copy wins over a pending restore response", async ({ page, context, application, redis }) => {
+  const text = await createText(page, application);
+  const content = "Deleted while the restore response was pending";
+  await setContent(page, content);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => storedTextBackup(page, text.id)).toMatchObject({ content });
+  await redis.del(`w2w:v2:share:text:${text.id}`, `w2w:v2:token:${text.token}`);
+  await page.reload();
+  const other = await context.newPage();
+  await other.goto(application.baseURL + text.path);
+
+  let deliverResponse;
+  const paused = new Promise(resolve => { deliverResponse = resolve; });
+  let restored;
+  await page.route("**/api/new/text", async route => {
+    const response = await route.fetch();
+    restored = await response.json();
+    await paused;
+    await route.fulfill({ response });
+  });
+  await page.getByRole("button", { name: "Restore and share" }).click();
+  try {
+    await expect.poll(() => restored?.id).toBeTruthy();
+    await other.getByRole("button", { name: "Delete Permanently" }).click();
+    await expect(other).toHaveURL(application.baseURL + "/");
+    expect(await history(other)).toEqual([]);
+    expect(await storedTextBackup(other, text.id)).toBeUndefined();
+  } finally { deliverResponse(); }
+
+  await expect(page.getByText("The new share was published. Your local copy was removed while restoring.")).toBeVisible();
+  await expect(page).toHaveURL(application.baseURL + text.path);
+  expect(await history(page)).toEqual([]);
+  expect(await storedTextBackup(page, restored.id)).toBeUndefined();
+  expect(JSON.parse(await redis.get(`w2w:v2:share:text:${restored.id}`)).content).toBe(content);
+  await page.getByRole("button", { name: "Open new share" }).click();
+  await expect(page).toHaveURL(application.baseURL + "/texts/" + restored.id);
+});
+
 test("restore opens the published link even when browser history is full", async ({ page, application, redis }) => {
   const text = await createText(page, application);
   await setContent(page, "Keep my restored words");
