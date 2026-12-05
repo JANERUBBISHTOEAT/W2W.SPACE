@@ -50,7 +50,24 @@ export function saveBackup(kind: "file", id: string, value: FileBackup, isCurren
 const textCopyKey = (id: string) => `text-copy:${id}`;
 const textRevisionKey = (id: string) => `text-revision:${id}`;
 
+// IndexedDB emits no cross-tab event when a write commits. The channel carries
+// only the document ID; listeners still check the database for current state.
+const textBackupChange = "w2w:text-backup-changed";
+let textChannel: BroadcastChannel | undefined;
+function textBackupChannel() {
+  try {
+    if (typeof BroadcastChannel !== "undefined") textChannel ??= new BroadcastChannel(textBackupChange);
+  } catch { /* The same-tab event and focus refresh remain available. */ }
+  return textChannel;
+}
+function notifyTextBackup(id: string) {
+  window.dispatchEvent(new CustomEvent(textBackupChange, { detail: id }));
+  try { textBackupChannel()?.postMessage(id); }
+  catch { /* Notification failures cannot roll back a committed backup. */ }
+}
+
 export async function saveTextBackup(id: string, copy: TextBackup, revision: number) {
+  let changed = false;
   await transaction("readwrite", store => {
     const read = store.get(textRevisionKey(id));
     read.onsuccess = () => {
@@ -58,10 +75,12 @@ export async function saveTextBackup(id: string, copy: TextBackup, revision: num
         store.delete(`text:${id}`);
         store.put({ ...copy, revision }, textCopyKey(id));
         store.put(revision, textRevisionKey(id));
+        changed = true;
       }
     };
     return read;
   });
+  if (changed) notifyTextBackup(id);
 }
 export async function getBackup<K extends Kind>(kind: K, id: string): Promise<Backups[K] | undefined> {
   if (kind === "file") return transaction("readonly", store => store.get(`file:${id}`));
@@ -79,14 +98,15 @@ export async function getBackup<K extends Kind>(kind: K, id: string): Promise<Ba
   });
   return copy;
 }
-export function deleteBackup(kind: Kind, id: string) {
-  return transaction("readwrite", store => {
+export async function deleteBackup(kind: Kind, id: string) {
+  await transaction("readwrite", store => {
     if (kind === "text") {
       store.delete(textCopyKey(id));
       store.delete(textRevisionKey(id));
     }
     return store.delete(`${kind}:${id}`);
   });
+  if (kind === "text") notifyTextBackup(id);
 }
 /** Undo must not replace a backup that another tab has already recreated. */
 export function restoreFileBackupIfMissing(id: string, backup: FileBackup, isCurrent?: () => boolean) {
@@ -122,18 +142,41 @@ export function takeFileBackup(id: string, removeHistory: () => void): Promise<F
     return previous;
   });
 }
+async function hasBackup(kind: Kind, id: string) {
+  let legacy: IDBRequest<IDBValidKey | undefined> | undefined;
+  const current = await transaction("readonly", store => {
+    if (kind === "file") return store.getKey(`file:${id}`);
+    legacy = store.getKey(`text:${id}`);
+    return store.getKey(textCopyKey(id));
+  });
+  return current !== undefined || legacy?.result !== undefined;
+}
+
 export function useBackupAvailability(kind: Kind, id?: string) {
   const [status, setStatus] = useState<{ id: string; value: "available" | "missing" | "error" }>();
   useEffect(() => {
     if (!id) return;
-    let cancelled = false;
-    const read = () => void getBackup(kind,id).then(
-      value => { if (!cancelled) setStatus({ id, value: value ? "available" : "missing" }); },
-      () => { if (!cancelled) setStatus({ id, value: "error" }); },
-    );
-    read();
+    let generation = 0;
+    const read = () => {
+      const attempt = ++generation;
+      void hasBackup(kind, id).then(
+        exists => { if (attempt === generation) setStatus({ id, value: exists ? "available" : "missing" }); },
+        () => { if (attempt === generation) setStatus({ id, value: "error" }); },
+      );
+    };
+    const local = (event: Event) => { if ((event as CustomEvent).detail === id) read(); };
+    const remote = (event: MessageEvent) => { if (event.data === id) read(); };
+    const channel = kind === "text" ? textBackupChannel() : undefined;
+    if (kind === "text") window.addEventListener(textBackupChange, local);
+    channel?.addEventListener("message", remote);
     window.addEventListener("focus", read);
-    return () => { cancelled = true; window.removeEventListener("focus", read); };
+    read();
+    return () => {
+      generation++;
+      window.removeEventListener(textBackupChange, local);
+      channel?.removeEventListener("message", remote);
+      window.removeEventListener("focus", read);
+    };
   }, [kind,id]);
   return status?.id === id ? status?.value : undefined;
 }
