@@ -13,6 +13,7 @@ import DeletedShare from "~/components/DeletedShare";
 import { fileIconMap } from "~/utils/constants";
 import { copyFileToken, currentFileShare, getLocalFile, keepBackedUpFileInList, updateFileDetails, rememberShare, removeLocalFile, useLocalFile, withFileHistoryLock, type PublicShare, type LocalFile } from "~/utils/files.local";
 import { prettyBytes } from "~/utils/functions";
+import { useRestoredShare } from "~/utils/use-restored-share";
 import { deleteRetiredFileBackup, filesFromBackup, getBackup, restoreFileBackupIfMissing, takeFileBackup, useBackupAvailability } from "~/utils/share-backups";
 import { forgetReceivedFile, receiveFile, seedFile } from "~/utils/webtorrent.client";
 
@@ -46,6 +47,7 @@ async function removeBrowserCopy(entry: LocalFile) {
 export default function File() {
   const location = useLocation();
   const navigate = useNavigate();
+  const showRestored = useRestoredShare();
   const shownMessageKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const search = new URLSearchParams(location.search);
@@ -125,13 +127,10 @@ export default function File() {
         toast.info("The browser record changed while restoring.");
         return;
       }
-      refresh();
-      navigate(`/files/${share.id}`);
-      if (outcome === "storage-full") {
-        toast.success("File restored and seeding. The original browser backup was kept.");
-        return;
-      }
-      toast.success("File restored and seeding. Keep this tab open.");
+      const message = outcome === "storage-full"
+        ? "File restored and seeding. The original browser backup was kept."
+        : "File restored and seeding. Keep this tab open.";
+      if (showRestored(`/files/${share.id}`, message)) refresh();
     } : undefined}
   />;
   if (!personalFile && expired) return <DeletedShare />;
