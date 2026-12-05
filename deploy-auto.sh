@@ -10,9 +10,10 @@ deploy_target=${DEPLOY_SERVER:-}
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'EOF'
-Usage: ./deploy-auto.sh verify|build|publish|release|rollback
+Usage: ./deploy-auto.sh verify|build|build-verified|publish|release|rollback
   verify   Require a clean checkout; install, typecheck, lint, test and build.
   build    Run verify, then build/load the linux/amd64 image tagged by full HEAD.
+  build-verified  Build/load the image for an already verified, clean HEAD.
   publish  Push the verified local image; print its immutable registry digest.
   release  Deploy the immutable image inside an automatic maintenance window.
   rollback Restore RELEASE_RECORD from a previous deployment on that server.
@@ -40,7 +41,7 @@ clean_revision() {
 verify() {
   clean_revision
   local expected_revision=$revision
-  rm -f -- "$verification_file"
+  rm -f -- "$verification_file" "$verification_file.oci.tar"
   (
     cd "$repo_dir/remix"
     npm ci --cache "${npm_config_cache:-${NPM_CONFIG_CACHE:-$HOME/.npm}}" --no-audit --no-fund --strict-ssl=true --engine-strict
@@ -74,6 +75,71 @@ canonical_repository() {
   [[ $repository == */* ]] || repository="library/$repository"
   printf 'docker.io/%s\n' "$repository"
 }
+
+build_image() (
+  options=(--platform linux/amd64 --build-arg "APP_REVISION=$revision"
+    --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY
+    -f "$repo_dir/remix/dockerfile" -t "$image")
+  if [[ -n ${NODE_EXTRA_CA_CERTS:-} && -f $NODE_EXTRA_CA_CERTS ]]; then
+    options+=(--secret "id=proxy_ca,src=$NODE_EXTRA_CA_CERTS")
+  fi
+  if [[ ${W2W_REUSE_DEPLOYED_RUNTIME:-0} == 1 && $(canonical_repository "$image_repository") == docker.io/zheyuanwei/w2w ]]; then
+    # This fingerprint covers the reviewed build recipe and all npm install inputs.
+    # A new recipe, lockfile or upstream Node image uses the fresh-runtime stage.
+    expected_inputs=6b37681e7e919b11f5ca5ce5d816e5f3f2f9b3d5170f507daec47f4f19f4f34e
+    inputs=$(cd "$repo_dir/remix" && sha256sum dockerfile package.json package-lock.json .dockerignore | sha256sum)
+    if [[ ${inputs%% *} == "$expected_inputs" ]]; then
+      node_tag=docker.io/library/node:24.22.1-bookworm-slim
+      expected_node=sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c
+      resolved_node=$(skopeo inspect --raw "docker://$node_tag" | sha256sum)
+      if [[ sha256:${resolved_node%% *} == "$expected_node" ]]; then
+        # This immutable image served production at commit 1918021. Never use
+        # the most recent release as a parent, which would accumulate app layers.
+        donor=docker.io/zheyuanwei/w2w@sha256:f9b0e4ab276a84745963b61f3e8202554f65ab930be736704d3a623fc78fb7cd
+        staging=$(mktemp -d)
+        trap 'rm -rf -- "$staging"' EXIT
+        archive="$staging/image.oci.tar"
+        skopeo inspect --raw "docker://$donor" > "$staging/donor.json"
+        docker buildx build "${options[@]}" --provenance=false --output "type=oci,dest=$archive" \
+          --build-arg RUNTIME_CONTENT=reused-runtime --build-arg "RUNTIME_DONOR=$donor" \
+          --build-arg "NODE_IMAGE=$node_tag@$expected_node" "$repo_dir/remix"
+        python3 "$repo_dir/.github/scripts/verify-runtime-layers.py" \
+          --donor-manifest "$staging/donor.json" --image "$archive" --revision "$revision"
+        skopeo copy "oci-archive:$archive" "docker-daemon:$image"
+        skopeo inspect --raw "oci-archive:$archive" > "$staging/manifest"
+        verify_archive_config "$staging/manifest"
+        mv -- "$archive" "$verification_file.oci.tar"
+        return
+      fi
+    fi
+    printf 'Runtime build inputs changed; building all layers from the current recipe.\n'
+  fi
+  docker buildx build "${options[@]}" --load "$repo_dir/remix"
+)
+
+verify_archive_config() {
+  local config_id
+  config_id=$(jq -er '.config.digest' "$1")
+  [[ $config_id == "$(docker image inspect --format '{{.Id}}' "$image")" ]] ||
+    fail 'The release archive does not match the verified local image.'
+}
+
+publish_archive() (
+  # Smoke ran against the image loaded from this archive. Bind the checked
+  # local image to its manifest, then publish the very same compressed blobs.
+  archive="$verification_file.oci.tar"
+  staging=$(mktemp -d)
+  trap 'rm -rf -- "$staging"' EXIT
+  skopeo inspect --raw "oci-archive:$archive" > "$staging/manifest"
+  expected=$(sha256sum < "$staging/manifest")
+  verify_archive_config "$staging/manifest"
+  skopeo copy --preserve-digests --digestfile "$staging/digest" "oci-archive:$archive" "docker://$image" >&2
+  digest=$(cat "$staging/digest")
+  [[ $digest == "sha256:${expected%% *}" ]] || fail 'Published manifest differs from the verified archive.'
+  observed=$(skopeo inspect --raw "docker://$image_repository@$digest" | sha256sum)
+  [[ $digest == "sha256:${observed%% *}" ]] || fail 'Registry returned a different manifest.'
+  printf '%s@%s\n' "$image_repository" "$digest"
+)
 
 require_coordinated_release() {
   [[ ${W2W_RELEASE_APPROVED:-} == 1 ]] || fail 'Coordinate the server change, then set W2W_RELEASE_APPROVED=1.'
@@ -169,20 +235,20 @@ PY
 case "$action" in
   help|-h|--help) usage ;;
   verify) verify ;;
-  build)
-    verify
-    build_options=(--platform linux/amd64 --load --build-arg "APP_REVISION=$revision"
-      --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY)
-    if [[ -n ${NODE_EXTRA_CA_CERTS:-} && -f $NODE_EXTRA_CA_CERTS ]]; then
-      build_options+=(--secret "id=proxy_ca,src=$NODE_EXTRA_CA_CERTS")
-    fi
-    docker buildx build "${build_options[@]}" -f "$repo_dir/remix/dockerfile" -t "$image" "$repo_dir/remix"
+  build|build-verified)
+    if [[ $action == build ]]; then verify; else require_verified; fi
+    rm -f -- "$verification_file.oci.tar"
+    build_image
     printf 'Built local image: %s\n' "$image"
     ;;
   publish)
     require_verified
     [[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") == "$revision" ]] ||
       fail 'The local image revision does not match the verified commit.'
+    if [[ -f $verification_file.oci.tar ]]; then
+      publish_archive
+      exit 0
+    fi
     docker push "$image" >&2
     references=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image")
     expected=$(canonical_repository "$image_repository")

@@ -361,3 +361,48 @@ test("ambiguous old removal dates cancel a pending receive once and allow explic
     retry.close();
   }
 });
+
+for (const { scenario, createdOffsetMs, sameId, clockRollback, acceptOriginal } of [
+  { scenario: "Undo restores a record first created after the receive started", createdOffsetMs: 1, sameId: true, acceptOriginal: false },
+  { scenario: "Undo restores a record created in the receive's starting millisecond", createdOffsetMs: 0, sameId: true, acceptOriginal: true },
+  { scenario: "Undo restores a record with an earlier creation date", createdOffsetMs: -1, sameId: true, acceptOriginal: true },
+  { scenario: "Undo restores a record without a usable timestamp", sameId: true, acceptOriginal: true },
+  { scenario: "a retry reads the restored UUID after a clock rollback", createdOffsetMs: 1, sameId: true, clockRollback: true, acceptOriginal: false },
+  { scenario: "reopening the share creates a replacement UUID", createdOffsetMs: 1, sameId: false, acceptOriginal: false },
+]) test(`queued legacy file events when ${scenario}`, async () => {
+  const start = Date.parse("2026-11-06T12:00:00.000Z");
+  let now = start;
+  const profile = browser(new Map(), class extends Date { static now() { return now; } });
+  const { store } = profile;
+  const cold = store.beginFileReceive();
+  let cancellations = 0;
+  const knownShare = store.beginFileReceive(share.id, () => { cancellations++; });
+  const other = store.beginFileReceive();
+  const otherId = "b".repeat(40);
+
+  now += 10;
+  const createdAt = createdOffsetMs === undefined ? "invalid" : new Date(start + createdOffsetMs).toISOString();
+  const row = legacyRow(createdAt);
+  const add = legacyWrite(profile, [row]);
+  const remove = legacyWrite(profile, []);
+  const whileMissing = store.beginFileReceive(share.id);
+  const current = sameId ? row : legacyRow(new Date(++now).toISOString());
+  const restore = legacyWrite(profile, [current]);
+  if (clockRollback) now = start - 1;
+  const afterRestore = store.beginFileReceive(share.id);
+
+  // The tab resumes with the final history already on disk. The storage
+  // events themselves still contain the original UUID and arrive in order.
+  add();
+  remove();
+  restore();
+  for (const intent of [cold, knownShare, whileMissing, afterRestore]) await intent.identify(share.id);
+  await other.identify(otherId);
+  assert.equal(cold.allows(share.id), acceptOriginal, "short-code lookup already pending before the writes");
+  assert.equal(knownShare.allows(share.id), acceptOriginal, "pending receive for the known share ID");
+  assert.equal(cancellations, acceptOriginal ? 0 : 1, "notify an active receive only when its deletion is established");
+  assert.equal(whileMissing.allows(share.id), true, "explicit receive after deletion but before restore");
+  assert.equal(afterRestore.allows(share.id), true, "explicit receive after restore");
+  assert.equal(other.allows(otherId), true, "short code resolving to an unrelated share");
+  for (const intent of [cold, knownShare, whileMissing, afterRestore, other]) intent.close();
+});

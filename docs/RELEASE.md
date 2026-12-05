@@ -172,6 +172,27 @@ standard output. The default repository is `zheyuanwei/w2w`. Set
 Existing proxy and CA trust are preserved during builds; TLS verification stays
 enabled.
 
+Pull requests build the full runtime, smoke test it with Redis and exercise the
+OCI layer checker with synthetic images. On current `main`, successful commit
+verification precedes Docker Hub login so the builder can read the private
+production donor. Actions enables `W2W_REUSE_DEPLOYED_RUNTIME=1` for this
+authenticated build. For the
+reviewed Dockerfile, npm manifests, Docker ignore file and exact upstream Node
+image, it reuses the immutable image deployed at `1918021`. The build replaces
+the application directories and server modules in one layer. Each eligible
+release starts from that same image. A changed input selects a full build.
+Custom image repositories also use the full build with their own credentials.
+Keep the recorded input fingerprint tied to that reviewed release. Renew it
+only after verifying the runtime recipe and dependencies against a new
+independently built and deployed donor.
+
+Before the main release's Redis smoke test, the runner verifies the complete deployed layer
+prefix, prints the new blob digests and measures the compressed download plus
+unpacked tar bytes. The limit for this reuse path is 16 MiB. Publication
+preserves the OCI manifest and checks its digest at the registry. Local builds
+use the full Dockerfile by default. Reproducing the Actions reuse path also
+requires Skopeo and a Buildx builder with an OCI exporter.
+
 ## Coordinated rollout
 
 Export `DEPLOY_DIR` as the confirmed **absolute** Compose directory and
