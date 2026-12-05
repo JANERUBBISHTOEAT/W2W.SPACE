@@ -731,6 +731,94 @@ test("removing one received share revokes only its links and a new receive resto
   }
 });
 
+for (const entry of ["token", "detail"]) test(`deleting a file supersedes its pending ${entry} receive`, async ({ browser, application }) => {
+  test.setTimeout(90000);
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const receiver = await localPeerContext(browser, application, tracker);
+  let release;
+  try {
+    const seed = await sender.context.newPage();
+    await seed.goto(application.baseURL + "/new");
+    await seed.getByRole("button", { name: /New File/ }).click();
+    const published = seed.waitForResponse(response => /\/api\/[^/]+\/token$/.test(response.url()));
+    const name = `pending-${entry}.txt`;
+    await seed.locator("#fileInput").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from(name) });
+    const { share } = await (await published).json();
+
+    const manager = await receiver.context.newPage();
+    const stale = await receiver.context.newPage();
+    const detail = application.baseURL + "/files/" + share.id;
+    const localId = () => manager.evaluate(id => JSON.parse(localStorage.getItem("w2w.files.v1") || "[]")
+      .find(file => file.shareId === id)?.id ?? null, share.id);
+    await manager.goto(detail);
+    await expect(manager.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+    const original = await localId();
+    expect(original).toBeTruthy();
+    await stale.goto(entry === "detail" ? detail : application.baseURL + "/");
+
+    let lookup;
+    const gate = new Promise(resolve => { release = resolve; });
+    const received = new Promise(resolve => { lookup = resolve; });
+    const endpoint = entry === "detail" ? "**/api/files?shareId=*&verify=1" : "**/api/new/token";
+    await stale.route(endpoint, async route => {
+      const response = await route.fetch();
+      lookup((await response.json()).share);
+      await gate;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    async function submitToken(page) {
+      const input = page.getByRole("textbox", { name: "Share token" });
+      await input.fill(share.token);
+      await input.press("Enter");
+    }
+    const unexpected = [];
+    stale.on("download", download => unexpected.push(download.suggestedFilename()));
+    if (entry === "detail") await stale.getByRole("button", { name: "Receive file" }).click();
+    else await submitToken(stale);
+    expect((await received).id).toBe(share.id);
+
+    await manager.getByRole("button", { name: "Delete", exact: true }).click();
+    await manager.getByRole("button", { name: "Yes, delete it!" }).click();
+    await expect(manager).toHaveURL(application.baseURL + "/");
+    expect(await localId()).toBeNull();
+
+    async function receiveAgain() {
+      const downloaded = manager.waitForEvent("download", { timeout: 45000 });
+      await submitToken(manager);
+      expect(await readFile(await (await downloaded).path(), "utf8")).toBe(name);
+      await expect.poll(() => localFileCopy(manager, share.id)).toBe(name);
+      const replacement = await localId();
+      expect(replacement).toBeTruthy();
+      expect(replacement).not.toBe(original);
+      return replacement;
+    }
+
+    // The token response sees a missing record. The detail response instead
+    // sees a replacement that a later, explicit receive has already completed.
+    const replacement = entry === "detail" ? await receiveAgain() : null;
+    const finished = stale.waitForResponse(endpoint);
+    release();
+    await (await finished).finished();
+    if (entry === "token") await expect(stale.getByRole("textbox", { name: "Share token" })).toHaveAttribute("aria-busy", "false");
+    await stale.waitForLoadState("networkidle");
+    expect(await localId()).toBe(replacement);
+    await expect(stale.locator(".transfer-status")).toHaveCount(0);
+    await expect(stale.locator("#fileList a")).toHaveCount(0);
+    expect(unexpected).toEqual([]);
+    if (entry === "token") {
+      expect(await localFileCopy(manager, share.id)).toBeNull();
+      await receiveAgain();
+    }
+    expect(receiver.pageErrors).toEqual([]);
+  } finally {
+    release?.();
+    await receiver.stop();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
 test("a public file URL remains readable when the browser cannot write file history", async ({ page, application }) => {
   const hash = "7".repeat(40);
   const response = await page.request.post(application.baseURL + "/api/new/token", { form: {
