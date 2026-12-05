@@ -24,6 +24,8 @@ export interface LocalFile {
   status?: "expired";
 }
 
+export type FileDetails = Partial<Pick<LocalFile, "displayName" | "notes" | "favorite">>;
+
 export const LOCAL_FILES_KEY = "w2w.files.v1";
 const changeEvent = "w2w:files-changed";
 const pastedFiles = new Map<string, File>();
@@ -67,12 +69,36 @@ export function putLocalFile(file: LocalFile): LocalFile {
   return file;
 }
 
+function withFileHistoryLock<T>(change: () => T): Promise<T> {
+  return typeof navigator !== "undefined" && navigator.locks
+    ? navigator.locks.request(LOCAL_FILES_KEY, change)
+    : Promise.resolve().then(change);
+}
+
+/** Patch only the fields a user changed, preserving newer fields from another tab. */
+export function updateFileDetails(id: string, changes: FileDetails) {
+  return withFileHistoryLock(() => {
+    const current = getLocalFile(id);
+    if (!current) throw new Error("This file was removed from your browser.");
+    return putLocalFile({ ...current, ...changes });
+  });
+}
+
+function sameShareSnapshot(current: LocalFile | undefined, previous: LocalFile | undefined) {
+  return current?.id === previous?.id && current?.shareId === previous?.shareId &&
+    current?.status === previous?.status && current?.share?.token === previous?.share?.token &&
+    current?.share?.lastAccessedAt === previous?.share?.lastAccessedAt;
+}
+
 /** Apply a completed availability check without recreating entries removed while it ran. */
-export function refreshLocalFileShares(results: ReadonlyMap<string, PublicShare | null>) {
+export function refreshLocalFileShares(
+  results: ReadonlyMap<string, PublicShare | null>,
+  atRequest: ReadonlyMap<string, LocalFile>,
+) {
   let changed = false;
   const files = listLocalFiles().map(file => {
     const share = file.shareId ? results.get(file.shareId) : undefined;
-    if (share === undefined) return file;
+    if (share === undefined || !file.shareId || !sameShareSnapshot(file, atRequest.get(file.shareId))) return file;
     if (share === null) {
       if (file.status === "expired") return file;
       changed = true;
@@ -91,8 +117,8 @@ export function keepBackedUpFileInList(snapshot: LocalFile) {
   return getLocalFile(snapshot.shareId || snapshot.id) ?? putLocalFile(snapshot);
 }
 
-export function createLocalFile(values: Partial<LocalFile> = {}): LocalFile {
-  return putLocalFile({
+function newLocalFile(values: Partial<LocalFile>): LocalFile {
+  return {
     id: crypto.randomUUID(),
     displayName: "",
     notes: "",
@@ -100,7 +126,11 @@ export function createLocalFile(values: Partial<LocalFile> = {}): LocalFile {
     createdAt: new Date().toISOString(),
     direction: "seed",
     ...values,
-  });
+  };
+}
+
+export function createLocalFile(values: Partial<LocalFile> = {}): LocalFile {
+  return putLocalFile(newLocalFile(values));
 }
 
 export function createPastedFile(file: File) {
@@ -121,21 +151,36 @@ export function removeLocalFile(id: string) {
   pastedFiles.delete(id);
 }
 
-export function rememberShare(share: PublicShare, direction: LocalFile["direction"] = "receive", draftId?: string): LocalFile {
+export function rememberShare(
+  share: PublicShare, direction: LocalFile["direction"] = "receive", draftId?: string,
+  details: FileDetails = {}, previousShareId?: string,
+): LocalFile {
   const files = listLocalFiles();
-  const existing = files.find((file) => file.shareId === share.id);
-  const draft = draftId ? files.find((file) => file.id === draftId) : undefined;
-  const file = existing || draft || createLocalFile({ direction });
-  const result = {
+  const existing = files.find(file => file.shareId === share.id);
+  const candidate = draftId ? files.find(file => file.id === draftId) : undefined;
+  // A slow publication may finish after another tab has bound this draft.
+  // Only an explicit restore can replace the binding it originally opened.
+  const draft = candidate && (!candidate.shareId || candidate.shareId === share.id ||
+    candidate.shareId === previousShareId) ? candidate : undefined;
+  const file = existing ?? draft ?? newLocalFile({ direction });
+  const result: LocalFile = {
     ...file,
     shareId: share.id,
     displayName: file.displayName || share.filename,
+    ...(draft && draft.id === file.id ? details : {}),
     share,
     status: undefined,
   };
-  // Seeding an already-known torrent reuses its personal entry.
-  if (existing && draft && existing.id !== draft.id) removeLocalFile(draft.id);
-  return putLocalFile(result);
+  // Replace the entry and retire only an actual duplicate draft in one write.
+  const remaining = files.filter(entry => entry.id !== result.id && entry.id !== draft?.id);
+  writeFiles([result, ...remaining]);
+  return result;
+}
+
+export async function completeFilePublication(share: PublicShare, draftId: string, details: FileDetails) {
+  const bind = () => getLocalFile(draftId) ? rememberShare(share, "seed", draftId, details) : undefined;
+  // Tabs can complete different hashes for the same draft concurrently.
+  return withFileHistoryLock(bind);
 }
 
 export function useLocalFiles() {
@@ -159,6 +204,7 @@ export function useLocalFile(id: string) {
   const file = files.find((entry) => entry.id === id || entry.shareId === id);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
+  const [confirmed, setConfirmed] = useState<{ route: string; share: PublicShare; historyUnavailable: boolean }>();
   const [expiredId, setExpiredId] = useState<string>();
   const mountedEntry = useRef<{ id: string; observed: boolean; present: boolean }>();
   const hasEntry = Boolean(file);
@@ -180,6 +226,7 @@ export function useLocalFile(id: string) {
     setLoading(true);
     setError(undefined);
     setExpiredId(undefined);
+    setConfirmed(undefined);
     const local = getLocalFile(id);
     const shareId = local?.shareId || (/^[a-f0-9]{40}$/i.test(id) ? id.toLowerCase() : undefined);
     if (!shareId) {
@@ -194,11 +241,24 @@ export function useLocalFile(id: string) {
     void fetch("/api/files", { method: "POST", body }).then(async (response) => {
       const result: { share?: PublicShare | null } = await response.json();
       if (cancelled) return;
-      if (response.ok && result.share) {
-        if (!local || getLocalFile(local.id)) rememberShare(result.share, local?.direction, local?.id);
+      const current = getLocalFile(id);
+      if (!sameShareSnapshot(current, local)) {
+        // A batch or another tab changed the record during access. Check its
+        // new binding before offering a token; a removed entry stays removed.
+        if (current) setRecheck(value => value + 1);
+        return;
+      }
+      if (response.ok && result.share?.id === shareId) {
+        try {
+          rememberShare(result.share, local?.direction, local?.id);
+          setConfirmed({ route: id, share: result.share, historyUnavailable: false });
+        }
+        catch {
+          setConfirmed({ route: id, share: result.share, historyUnavailable: true });
+          setError("This share is available, but this browser could not save it to your history.");
+        }
       }
       else if (response.status === 404 || response.status === 410) {
-        const current = getLocalFile(id);
         if (current) putLocalFile({ ...current, status: "expired" });
         else {
           setExpiredId(id);
@@ -210,5 +270,11 @@ export function useLocalFile(id: string) {
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [id, recheck]);
-  return { file, loading, error, expired: expiredId === id };
+  const verified = confirmed?.route === id ? confirmed : undefined;
+  return {
+    file, loading, error, expired: expiredId === id,
+    verifiedShare: verified?.share,
+    publicShare: verified?.historyUnavailable ? verified.share : undefined,
+    refresh: () => setRecheck(value => value + 1),
+  };
 }

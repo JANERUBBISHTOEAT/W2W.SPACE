@@ -580,3 +580,40 @@ test("removing one received share revokes only its links and a new receive resto
     await tracker.stop();
   }
 });
+
+test("a public file URL remains readable when the browser cannot write file history", async ({ page, application }) => {
+  const hash = "7".repeat(40);
+  const response = await page.request.post(application.baseURL + "/api/new/token", { form: {
+    intent: "acquireToken", magnet: `magnet:?xt=urn:btih:${hash}`, filename: "shared.txt", filesize: "7",
+  } });
+  expect(response.ok()).toBe(true);
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key === "w2w.files.v1") throw new DOMException("Storage full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+  });
+  await page.goto(application.baseURL + "/files/" + hash);
+  await expect(page.getByRole("heading", { name: /shared.txt/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Receive file" })).toBeEnabled();
+  await expect(page.getByText("This share is available, but this browser could not save it to your history.")).toBeVisible();
+  await expect(page.locator("nav a")).toHaveCount(0);
+});
+
+test("a recycled token cannot be copied from a previously verified file page", async ({ page, context, application }) => {
+  const hash = "8".repeat(40);
+  const result = await page.request.post(application.baseURL + "/api/new/token", { form: {
+    intent: "acquireToken", magnet: `magnet:?xt=urn:btih:${hash}`, filename: "before.txt", filesize: "8",
+  } });
+  expect(result.ok()).toBe(true);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: application.baseURL });
+  await page.goto(application.baseURL + "/files/" + hash);
+  const copy = page.locator(".file-title-copy[role=button]");
+  await expect(copy).toBeVisible();
+  await page.evaluate(() => navigator.clipboard.writeText("untouched"));
+  await page.route("**/api/files?shareId=*", route => route.fulfill({ status: 404, json: { share: null } }));
+  await copy.click();
+  await expect(page.getByText("Could not verify and copy the token. Reopen this share and try again.")).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("untouched");
+});

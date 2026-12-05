@@ -32,6 +32,17 @@ export function getBackup<K extends Kind>(kind: K, id: string): Promise<Backups[
 export function deleteBackup(kind: Kind, id: string) {
   return transaction("readwrite", store => store.delete(`${kind}:${id}`));
 }
+/** Undo must not replace a backup that another tab has already recreated. */
+export function restoreFileBackupIfMissing(id: string, backup: FileBackup) {
+  return transaction("readwrite", store => {
+    const key = `file:${id}`;
+    const existing = store.getKey(key);
+    existing.onsuccess = () => {
+      if (existing.result === undefined) store.add(backup, key);
+    };
+    return existing;
+  });
+}
 export function useBackupAvailability(kind: Kind, id?: string) {
   const [status, setStatus] = useState<{ id: string; value: "available" | "missing" | "error" }>();
   useEffect(() => {
