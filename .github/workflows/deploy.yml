@@ -211,6 +211,7 @@ jobs:
           RELEASE_HEALTH_URL: ${{ vars.RELEASE_HEALTH_URL }}
           DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          GH_TOKEN: ${{ github.token }}
           W2W_RELEASE_APPROVED: '1'
         run: |
           set -euo pipefail

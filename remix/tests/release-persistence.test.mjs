@@ -31,6 +31,11 @@ const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
 const output = value => process.stdout.write(String(value) + '\\n');
 const imageID = ref => ref === state.targetRef ? state.targetID : ref === state.redisID ? state.redisID : state.previousID;
 const selected = () => process.env.W2W_IMAGE || ((fs.readFileSync('.env', 'utf8').match(/^W2W_IMAGE=([^\\s#]+)/m) || [])[1]) || state.staleRef;
+if (process.env.DOCKER_HOST !== 'unix:///var/run/docker.sock' ||
+    ['DOCKER_CONTEXT', 'DOCKER_TLS', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH'].some(name => process.env[name])) {
+  console.error('Updater used an unexpected Docker endpoint');
+  process.exit(76);
+}
 state.commands.push(args);
 save();
 if (args[0] === 'compose') {
@@ -71,7 +76,14 @@ if (args[0] === 'compose') {
   else output(imageID(ref));
 } else if (args[0] === 'exec') {
   if (args[2] === 'node' && state.failHealth && state.activeImage === state.targetID) process.exit(1);
-} else if (args[0] === 'cp') fs.writeFileSync(args[2], 'synthetic-rdb');
+  if (args[2] === 'redis-cli' && args[3] === '--rdb') state.tempSnapshot = args[4];
+  if (args[2] === 'redis-check-rdb' && state.failSnapshot === 'check') process.exit(23);
+  if (args[2] === 'rm' && args.at(-1) === state.tempSnapshot) delete state.tempSnapshot;
+  save();
+} else if (args[0] === 'cp') {
+  fs.writeFileSync(args[2], 'synthetic-rdb');
+  if (state.failSnapshot === 'copy') process.exit(24);
+}
 else if (!['pull', 'run', 'image'].includes(args[0])) process.exit(2);
 `;
 
@@ -136,6 +148,29 @@ test("release persists its verified image, and rollback persists the actual prio
   }
   assert((await app.state()).selections.filter((selection) => selection.up).every((selection) => !selection.override));
 });
+
+test("release and manual rollback select the local daemon despite inherited endpoint settings", platform, async (t) => {
+  const app = await fixture(t);
+  Object.assign(app.environment, { DOCKER_HOST: "tcp://elsewhere.invalid:2376", DOCKER_CONTEXT: "alternate",
+    DOCKER_TLS: "1", DOCKER_TLS_VERIFY: "1", DOCKER_CERT_PATH: "/unused" });
+  const released = await app.release();
+  assert.equal(released.code, 0, released.stderr);
+  const rolledBack = await app.run("rollback", await app.record());
+  assert.equal(rolledBack.code, 0, rolledBack.stderr);
+});
+
+for (const [failure, code] of [["check", 23], ["copy", 24]]) {
+  test(`snapshot ${failure} failure cleans temporary files and preserves its exit code`, platform, async (t) => {
+    const app = await fixture(t, { failSnapshot: failure });
+    const released = await app.release();
+    assert.equal(released.code, code, released.stderr);
+    const state = await app.state();
+    assert.equal(state.tempSnapshot, undefined);
+    assert.equal(state.activeImage, previousID);
+    assert.equal(await app.env(), originalEnv);
+    assert(!(await readdir(await app.record())).some(name => name.startsWith("redis.rdb")));
+  });
+}
 
 test("a missing image assignment is appended, and an inherited shell override cannot mask the persisted default", platform, async (t) => {
   const app = await fixture(t);

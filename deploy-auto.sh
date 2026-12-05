@@ -132,6 +132,17 @@ command = ["env", "W2W_RELEASE_APPROVED=1", "PYTHONDONTWRITEBYTECODE=1", "python
 print(shlex.join(command))
 PY
   )
+  # A rerun retains the old event SHA even after another release has succeeded.
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    local main_revision
+    main_revision=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha') ||
+      fail 'Cannot verify the current main revision. No release was sent.'
+    [[ $main_revision =~ ^[0-9a-f]{40}$ ]] || fail 'Invalid main revision. No release was sent.'
+    if [[ $main_revision != "$revision" ]]; then
+      printf 'Skipping superseded release %s. Current main is %s.\n' "$revision" "$main_revision"
+      return 0
+    fi
+  fi
   result=0
   ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$deploy_target" "$command" < "$bundle_file" || result=$?
   if (( result == 255 )); then
