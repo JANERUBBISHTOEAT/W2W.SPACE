@@ -124,6 +124,58 @@ test("anonymous share identity and token storage", { timeout: 60000 }, async (t)
       assert.equal((await resolveToken(share.token)).share.id, share.id);
     }
   `));
+  await t.test("republication repairs a reused alias without changing immutable file metadata", () => run(`
+    ${recyclingFixtures}
+    for (const exhaust of [false, true]) {
+      await redis.flushdb();
+      if (exhaust) await blockCandidates();
+      const file = await fixture('file', 31, '42', '2019-01-01T00:00:00.000Z');
+      const other = await fixture('text', 32, file.token, '2025-01-01T00:00:00.000Z');
+      crypto.randomInt = (minimum, maximum) => maximum - 1;
+      try {
+        const repaired = await publishShare({ magnet:file.magnet, filename:'replacement.txt' });
+        assert.equal(repaired.filename, file.filename);
+        assert.notEqual(repaired.token, other.token);
+        assert.equal((await resolveToken(other.token)).share.id, other.id);
+        assert.equal((await resolveToken(repaired.token)).share.id, file.id);
+      } finally { crypto.randomInt = original; }
+    }
+  `));
+  await t.test("safe integer byte sizes remain exact when Redis rewrites a share", () => run(`
+    const magnet = 'magnet:?xt=urn:btih:' + '8'.repeat(40);
+    const size = Number.MAX_SAFE_INTEGER;
+    const share = await publishShare({magnet, size});
+    assert.equal(share.size, size);
+    assert.equal((await publishShare({magnet, size:1})).size, size);
+    assert.equal((await accessShare(share.id)).size, size);
+  `));
+  await t.test("eviction reads bounded headers of current text records", () => run(`
+    ${recyclingFixtures}
+    await blockCandidates();
+    crypto.randomInt = minimum => minimum;
+    const big = await createTextShare('x'.repeat(1024 * 1024));
+    crypto.randomInt = original;
+    const currentKey = key('text', big.id);
+    const get = Redis.prototype.get;
+    const mget = Redis.prototype.mget;
+    try {
+      Redis.prototype.get = function(k, ...args) {
+        assert.notEqual(k, currentKey, 'full body fetched for current text');
+        return get.call(this, k, ...args);
+      };
+      Redis.prototype.mget = function(...keys) {
+        assert(!keys.includes(currentKey), 'full body fetched in a batch');
+        return mget.call(this, ...keys);
+      };
+      crypto.randomInt = (minimum, maximum) => maximum - 1;
+      await createTextShare('forces LRU selection');
+    } finally {
+      Redis.prototype.get = get;
+      Redis.prototype.mget = mget;
+      crypto.randomInt = original;
+    }
+    assert.equal((await getTextShare(big.id)).content.length, 1024 * 1024);
+  `));
   await t.test("six collisions replace the globally least recently accessed Share and reuse its exact token", () => run(`
     ${recyclingFixtures}
     const blocked = await blockCandidates();

@@ -245,6 +245,18 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.deepEqual(await redis.keys("user:*"), []);
   });
 
+  await t.test("text restore treats the JSON media type as case-insensitive", async () => {
+    const restore = (type) => fetch(app.baseURL + "/api/new/text", {
+      method: "POST", headers: { "Content-Type": type }, redirect: "manual",
+      body: JSON.stringify({intent: "restore", content: "restored body"}),
+    });
+    const response = await restore("Application/JSON; charset=utf-8");
+    assert.equal(response.status, 201);
+    const { id } = await response.json();
+    assert.equal(JSON.parse(await redis.get(`w2w:v2:share:text:${id}`)).content, "restored body");
+    assert.equal((await restore("application/json-extra")).status, 415);
+  });
+
   await t.test("cancelling a new text releases its record and token at every creation entry point", async () => {
     const request = createClient(app.baseURL);
     for (const path of ["/api/new/text", "/new", "/"]) {

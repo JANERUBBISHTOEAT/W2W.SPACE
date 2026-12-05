@@ -14,7 +14,8 @@ async function readRestoreBody(request: Request) {
 }
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  if (request.headers.get("Content-Type")?.startsWith("application/json")) {
+  const mediaType = request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+  if (mediaType === "application/json") {
     try {
       const value = await readRestoreBody(request);
       if (value?.intent !== "restore" || typeof value.content !== "string" || (value.title !== undefined && typeof value.title !== "string") ||
@@ -29,6 +30,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       if (error instanceof SyntaxError || error instanceof ShareValidationError) return Response.json({ error: "Invalid text backup" }, { status: 400 });
       throw error;
     }
+  }
+  if (mediaType && mediaType !== "application/x-www-form-urlencoded" && mediaType !== "multipart/form-data") {
+    return Response.json({ error: "Unsupported content type" }, { status: 415 });
   }
   const text = await createEmptyText();
   return redirect(`/texts/${text.id}`);
