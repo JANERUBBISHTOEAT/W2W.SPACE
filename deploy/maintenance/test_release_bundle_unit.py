@@ -706,6 +706,7 @@ elif [[ $1 == image && $2 == inspect && $3 == --format ]]; then
   case $4 in
     *revision*) echo "$TEST_REVISION" ;;
     *RepoDigests*) printf '%s\\n' "$TEST_REFERENCES" ;;
+    *'.Id'*) echo "$TEST_CONFIG_ID" ;;
     *) exit 1 ;;
   esac
 else
@@ -757,6 +758,37 @@ fi
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("No published digest matched", result.stderr)
                 self.assertEqual(result.stdout, "")
+
+    def test_publish_archive_requires_the_smoked_config_and_exact_registry_manifest(self):
+        meta = self.script.parent / ".git"
+        (meta / "w2w-release-verified.oci.tar").touch()
+        manifest = json.dumps({"config": {"digest": "sha256:" + "a" * 64}})
+        expected = "sha256:" + digest(manifest.encode())
+        skopeo = self.script.parent.parent / "skopeo"
+        skopeo.write_text('''#!/usr/bin/env bash
+set -eu
+if [[ $1 == inspect && $2 == --raw && $3 == oci-archive:* ]]; then
+  printf '%s' "$TEST_MANIFEST"
+elif [[ $1 == copy && $2 == --preserve-digests && $3 == --digestfile && $5 == oci-archive:* && $6 == "docker://team/w2w:$TEST_REVISION" ]]; then
+  printf '%s' "$TEST_DIGEST" > "$4"
+elif [[ $1 == inspect && $2 == --raw && $3 == "docker://team/w2w@$TEST_DIGEST" ]]; then
+  printf '%s' "$TEST_REMOTE"
+else
+  exit 99
+fi
+''')
+        skopeo.chmod(0o755)
+        self.env.update(TEST_MANIFEST=manifest, TEST_DIGEST=expected, TEST_REMOTE=manifest,
+                        TEST_CONFIG_ID="sha256:" + "a" * 64)
+        success = self.publish("team/w2w", "")
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertEqual(success.stdout, "team/w2w@" + expected + "\n")
+        for key, value in (("TEST_CONFIG_ID", "sha256:" + "b" * 64),
+                           ("TEST_DIGEST", "sha256:" + "c" * 64), ("TEST_REMOTE", "{}")):
+            with self.subTest(key=key), mock.patch.dict(self.env, {key: value}):
+                failed = self.publish("team/w2w", "")
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertEqual(failed.stdout, "")
 
 
 class RunnerTransportTests(unittest.TestCase):

@@ -141,7 +141,7 @@ jobs:
             sudo tee /etc/apt/apt.conf.d/80-w2w-network > /dev/null
           npm install --global npm@11.19.1
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends redis-server
+          sudo apt-get install --yes --no-install-recommends redis-server skopeo
 
       - uses: docker/setup-buildx-action@v3
         if: *build_image
@@ -150,6 +150,7 @@ jobs:
         if: *build_image
         env:
           W2W_TEST_PYTHON: ${{ steps.server-python.outputs.python-path }}
+          W2W_REUSE_DEPLOYED_RUNTIME: '1'
         run: ./deploy-auto.sh build
 
       - name: Smoke test the image with disposable Redis
