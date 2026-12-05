@@ -1,11 +1,7 @@
-import { access } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { test as base, expect } from "@playwright/test";
 import Redis from "ioredis";
 import { startApplication } from "../helpers.mjs";
 
-const remixRoot = fileURLToPath(new URL("../..", import.meta.url));
 const historyKey = "w2w.texts.v1";
 const test = base.extend({
   application: [async ({ browserName }, use) => {
@@ -24,16 +20,6 @@ async function localEditorAssets(context, application) {
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin === origin || ["blob:", "data:"].includes(url.protocol)) return route.continue();
-    if (url.pathname.includes("/min/vs/")) {
-      const relative = url.pathname.slice(url.pathname.indexOf("/min/vs/") + 8);
-      if (!relative.split("/").includes("..")) {
-        const path = join(remixRoot, "node_modules/monaco-editor/min/vs", relative);
-        try {
-          await access(path);
-          return route.fulfill({ path, headers: { "Access-Control-Allow-Origin": "*" } });
-        } catch { /* Other external resources remain blocked. */ }
-      }
-    }
     return route.abort();
   });
 }

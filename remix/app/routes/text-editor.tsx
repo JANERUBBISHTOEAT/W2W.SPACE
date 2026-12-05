@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import MonacoEditor from "@monaco-editor/react";
+import MonacoEditor from "~/components/MonacoEditor";
 
 export default function TextEditor() {
   const [hasMounted, setHasMounted] = useState(false);

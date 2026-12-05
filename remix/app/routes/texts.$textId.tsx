@@ -12,7 +12,7 @@ import {
 } from "react-router";
 import { useEffect, useRef, useState, useCallback, type MutableRefObject } from "react";
 import * as FormatSelect from "@radix-ui/react-select";
-import MonacoEditor from "@monaco-editor/react";
+import MonacoEditor from "~/components/MonacoEditor";
 import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
 import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from "~/utils/text.server";
