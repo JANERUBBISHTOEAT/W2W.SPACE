@@ -187,19 +187,12 @@ jobs:
         if: steps.main.outputs.current == 'true'
         run: |
           set -euo pipefail
-          ./deploy-auto.sh publish
+          published=$(./deploy-auto.sh publish)
           verified_revision=$(cat "$(git rev-parse --git-path w2w-release-verified)")
           [[ "$verified_revision" == "$GITHUB_SHA" ]]
-          references=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$W2W_IMAGE_REPOSITORY:$GITHUB_SHA")
-          while IFS= read -r reference; do
-            digest=${reference#"$W2W_IMAGE_REPOSITORY"@}
-            if [[ "$reference" == "$W2W_IMAGE_REPOSITORY@$digest" && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              printf 'verified_revision=%s\nimage_digest=%s\n' "$verified_revision" "$digest" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done <<< "$references"
-          echo '::error::No published digest matched the configured repository'
-          exit 1
+          digest=${published#"$W2W_IMAGE_REPOSITORY"@}
+          [[ "$published" == "$W2W_IMAGE_REPOSITORY@$digest" && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'verified_revision=%s\nimage_digest=%s\n' "$verified_revision" "$digest" >> "$GITHUB_OUTPUT"
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.current_main == 'true'

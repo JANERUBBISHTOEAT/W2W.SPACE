@@ -685,6 +685,80 @@ raise SystemExit(int(os.environ['W2W_BUNDLE_TEST_EXIT']))
                 self.assertEqual(stat.S_IMODE((stage / "manifest.json").stat().st_mode), 0o400)
 
 
+class PublishedImageTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="w2w-publish-unit-")
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
+        repo, _ = make_repo(directory)
+        self.script = repo / "deploy-auto.sh"
+        shutil.copyfile(HERE.parents[1] / "deploy-auto.sh", self.script)
+        self.revision = commit(repo)
+        (repo / ".git/w2w-release-verified").write_text(self.revision + "\n")
+        docker = directory / "docker"
+        docker.write_text('''#!/usr/bin/env bash
+set -eu
+image=$W2W_IMAGE_REPOSITORY:$TEST_REVISION
+[[ ${!#} == "$image" ]]
+if [[ $1 == push ]]; then
+  echo "pushed $image"
+elif [[ $1 == image && $2 == inspect && $3 == --format ]]; then
+  case $4 in
+    *revision*) echo "$TEST_REVISION" ;;
+    *RepoDigests*) printf '%s\\n' "$TEST_REFERENCES" ;;
+    *) exit 1 ;;
+  esac
+else
+  exit 1
+fi
+''')
+        docker.chmod(0o755)
+        self.env = dict(os.environ, PATH=str(directory) + os.pathsep + os.environ["PATH"],
+                        TEST_REVISION=self.revision)
+
+    def publish(self, repository, references):
+        return subprocess.run(["bash", str(self.script), "publish"],
+                              env=dict(self.env, W2W_IMAGE_REPOSITORY=repository, TEST_REFERENCES=references),
+                              capture_output=True, text=True, timeout=10)
+
+    def test_publish_selects_the_configured_repository_from_daemon_references(self):
+        valid = "sha256:" + "1" * 64
+        decoy = "sha256:" + "2" * 64
+        for inspected, spellings in (
+                ("team/w2w", ["team/w2w", "docker.io/team/w2w", "index.docker.io/team/w2w"]),
+                ("w2w", ["w2w", "library/w2w", "docker.io/w2w", "docker.io/library/w2w",
+                         "index.docker.io/w2w", "index.docker.io/library/w2w"]),
+                ("docker.io/library/w2w", ["w2w"]),
+                ("localhost", ["localhost", "docker.io/localhost", "library/localhost"]),
+                ("library/team/w2w", ["docker.io/library/team/w2w"]),
+                ("team/nested.name/w2w", ["index.docker.io/team/nested.name/w2w"]),
+                ("localhost/library/w2w", ["localhost/library/w2w"]),
+                ("registry:5000/team/w2w", ["registry:5000/team/w2w"]),
+                ("ghcr.io/team/w2w", ["ghcr.io/team/w2w"])):
+            for repository in spellings:
+                with self.subTest(repository=repository, inspected=inspected):
+                    references = "other.example/%s@%s\n%s@%s" % (inspected, decoy, inspected, valid)
+                    result = self.publish(repository, references)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "%s@%s\n" % (repository, valid))
+
+    def test_publish_rejects_foreign_repositories_and_invalid_digests(self):
+        valid = "sha256:" + "1" * 64
+        for repository, foreign in (
+                ("docker.io/team/w2w", ["other/w2w", "ghcr.io/team/w2w", "registry-1.docker.io/team/w2w"]),
+                ("ghcr.io/library/w2w", ["w2w", "docker.io/library/w2w", "ghcr.io/w2w"]),
+                ("registry:5000/team/w2w", ["registry:5001/team/w2w", "team/w2w"]),
+                ("localhost/team/w2w", ["docker.io/localhost/team/w2w", "team/w2w"]),
+                ("docker.io/library/team/w2w", ["team/w2w"])):
+            with self.subTest(repository=repository):
+                references = ["%s@%s" % (name, valid) for name in foreign]
+                references += [repository + "@sha256:123", repository + "@extra@" + valid]
+                result = self.publish(repository, "\n".join(references))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("No published digest matched", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+
 class RunnerTransportTests(unittest.TestCase):
     """Actual local Bash wrapper with fake SSH/curl; never connects anywhere."""
 
