@@ -56,7 +56,7 @@ async function editAnotherDraft(page, content) {
   return page.url();
 }
 
-async function openShareAfterEditingElsewhere(page, publish) {
+async function publishWhileEditingElsewhere(page, publish) {
   let release;
   const paused = new Promise(resolve => { release = resolve; });
   let published;
@@ -77,9 +77,7 @@ async function openShareAfterEditingElsewhere(page, publish) {
   await expect(open).toBeVisible();
   await expect(page).toHaveURL(editingURL);
   expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe(draft);
-  await open.click();
-  await expect(page).toHaveURL(new URL(`/texts/${published.id}`, editingURL).href);
-  await editorReady(page);
+  return { open, published };
 }
 
 async function history(page) {
@@ -291,7 +289,19 @@ test("an expired save keeps unsaved edits available for copying or publishing a 
   await expect(page.getByText(/Could not publish your edits/)).toBeVisible();
   await expect(unsaved).toHaveValue("# A text that expires before Save");
   await page.unroute("**/api/new/text");
-  await openShareAfterEditingElsewhere(page, publish);
+  const { open, published } = await publishWhileEditingElsewhere(page, publish);
+  await page.locator("[data-sonner-toast]").filter({ has: open })
+    .getByRole("button", { name: "Dismiss notification" }).click();
+  await expect(open).toHaveCount(0);
+  const publishedPath = "/texts/" + published.id;
+  const link = textLink(page, { path: publishedPath });
+  await expect(link).toContainText("Offline draft");
+  await expect.poll(() => storedTextBackup(page, published.id)).toMatchObject({
+    title: "Offline draft", content: "# A text that expires before Save", revision: published.revision,
+  });
+  await link.click();
+  await expect(page).toHaveURL(application.baseURL + publishedPath);
+  await editorReady(page);
   await expect(page.getByRole("textbox", { name: "Text filename" })).toHaveValue("Offline draft");
   expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe("# A text that expires before Save");
   expect(await redis.exists(`w2w:v2:share:text:${text.id}`)).toBe(0);
@@ -562,7 +572,10 @@ test("an expired saved text is restored in a new share after browser reload", as
   await expect(page.getByText("Could not republish this text. Your copy was kept.")).toBeVisible();
   await expect(restore).toBeEnabled();
   await page.unroute("**/api/new/text");
-  await openShareAfterEditingElsewhere(page, restore);
+  const { open, published } = await publishWhileEditingElsewhere(page, restore);
+  await open.click();
+  await expect(page).toHaveURL(application.baseURL + "/texts/" + published.id);
+  await editorReady(page);
   const restored = (await history(page))[0];
   expect(restored.id).not.toBe(text.id);
   expect((await history(page))).toHaveLength(1);
