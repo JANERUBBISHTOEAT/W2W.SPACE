@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { fileRemovalTag, recordFileRemoval, watchFileRemovals } from "./file-receive-intent";
 import { copyVerifiedToken } from "./copy-token";
 
 export interface PublicShare {
@@ -84,6 +85,22 @@ function writeFiles(files: LocalFile[]) {
 export function getLocalFile(id: string) {
   if (/^[a-f0-9]{40}$/i.test(id)) id = id.toLowerCase();
   return listLocalFiles().find((file) => file.id === id || file.shareId === id);
+}
+
+/** A short code can resolve to any file. Capture just the record IDs until its target is known. */
+export function beginFileReceive(shareId?: string, onRemoved?: () => void) {
+  const removals = watchFileRemovals(shareId, onRemoved);
+  const records = new Map(listLocalFiles().filter(file => file.shareId && (!shareId || file.shareId === shareId))
+    .map(file => [file.shareId, file.id]));
+  return {
+    allows(id: string) {
+      const previous = records.get(id);
+      return removals.allows(id) && (!previous || getLocalFile(id)?.id === previous);
+    },
+    identify: removals.identify,
+    changed: removals.changed,
+    close: removals.close,
+  };
 }
 
 export function putLocalFile(file: LocalFile): LocalFile {
@@ -173,8 +190,18 @@ export function takePastedFile(id: string) {
   return file;
 }
 
-export function removeLocalFile(id: string) {
-  writeFiles(listLocalFiles().filter((file) => file.id !== id));
+// Compute the opaque journal tag before the IndexedDB transaction, whose
+// success callback must remove the history entry synchronously.
+export async function prepareLocalFileRemoval(file: LocalFile) {
+  const tag = file.shareId ? await fileRemovalTag(file.shareId) : undefined;
+  return () => removeLocalFile(file.id, tag);
+}
+
+export function removeLocalFile(id: string, tag?: string) {
+  const files = listLocalFiles();
+  const removed = files.find(file => file.id === id);
+  writeFiles(files.filter(file => file.id !== id));
+  if (removed?.shareId) recordFileRemoval(removed.shareId, tag);
   pastedFiles.delete(id);
 }
 
@@ -262,40 +289,44 @@ export function useLocalFile(id: string) {
     }
     // Only a mounted, explicitly opened detail page renews the share. Route
     // preloads and sidebar refreshes never call this access action.
+    const intent = beginFileReceive(shareId);
     const body = new FormData();
     body.set("intent", "access");
     body.set("shareId", shareId);
     void fetch("/api/files", { method: "POST", body }).then(async (response) => {
       const result: { share?: PublicShare | null } = await response.json();
-      if (cancelled) return;
-      const current = getLocalFile(id);
-      if (!sameShareSnapshot(current, local)) {
-        // A batch or another tab changed the record during access. Check its
-        // new binding before offering a token; a removed entry stays removed.
-        if (current) setRecheck(value => value + 1);
-        return;
-      }
-      if (response.ok && result.share?.id === shareId) {
-        try {
-          rememberShare(result.share, local?.direction, local?.id);
-          setConfirmed({ route: id, share: result.share, historyUnavailable: false });
+      await intent.identify(shareId);
+      await withFileHistoryLock(() => {
+        if (cancelled) return;
+        const current = getLocalFile(id);
+        if (!intent.allows(shareId) || !sameShareSnapshot(current, local)) {
+          // A batch or another tab changed the record during access. Check its
+          // new binding before offering a token; a removed entry stays removed.
+          if (current) setRecheck(value => value + 1);
+          return;
         }
-        catch {
-          setConfirmed({ route: id, share: result.share, historyUnavailable: true });
-          setError("This share is available, but this browser could not save it to your history.");
+        if (response.ok && result.share?.id === shareId) {
+          try {
+            rememberShare(result.share, local?.direction, local?.id);
+            setConfirmed({ route: id, share: result.share, historyUnavailable: false });
+          }
+          catch {
+            setConfirmed({ route: id, share: result.share, historyUnavailable: true });
+            setError("This share is available, but this browser could not save it to your history.");
+          }
         }
-      }
-      else if (response.status === 404 || response.status === 410) {
-        setMissing({ route: id, snapshot: current });
-        if (current && current.status !== "expired") {
-          try { putLocalFile({ ...current, status: "expired" }); }
-          catch { /* The confirmed expiry still applies when the cache is full. */ }
-        }
-      } else setError("Could not load this share. Please try again.");
+        else if (response.status === 404 || response.status === 410) {
+          setMissing({ route: id, snapshot: current });
+          if (current && current.status !== "expired") {
+            try { putLocalFile({ ...current, status: "expired" }); }
+            catch { /* The confirmed expiry still applies when the cache is full. */ }
+          }
+        } else setError("Could not load this share. Please try again.");
+      });
     }).catch(() => {
       if (!cancelled) setError("Could not load this share. Please try again.");
-    }).finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+    }).finally(() => { intent.close(); if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; intent.close(); };
   }, [id, recheck]);
   const verified = confirmed?.route === id ? confirmed : undefined;
   return {

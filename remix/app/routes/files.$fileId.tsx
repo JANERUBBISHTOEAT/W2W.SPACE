@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
 import { DownloadLinks } from "~/components/TransferStatus";
 import { fileIconMap } from "~/utils/constants";
-import { copyFileToken, currentFileShare, getLocalFile, keepBackedUpFileInList, updateFileDetails, rememberShare, removeLocalFile, useLocalFile, withFileHistoryLock, type PublicShare, type LocalFile } from "~/utils/files.local";
+import { beginFileReceive, copyFileToken, currentFileShare, getLocalFile, keepBackedUpFileInList, updateFileDetails, rememberShare, prepareLocalFileRemoval, removeLocalFile, useLocalFile, withFileHistoryLock, type PublicShare, type LocalFile } from "~/utils/files.local";
 import { prettyBytes } from "~/utils/functions";
 import { useRestoredShare } from "~/utils/use-restored-share";
 import { usePageNavigation } from "~/utils/use-page-navigation";
@@ -29,6 +29,7 @@ async function removeBrowserCopy(entry: LocalFile) {
     return;
   }
   const shareId = entry.shareId;
+  const remove = await prepareLocalFileRemoval(entry);
   return withFileHistoryLock(async () => {
     if (getLocalFile(shareId)?.id !== entry.id) throw new Error("The browser record changed.");
     await forgetReceivedFile(shareId);
@@ -36,7 +37,7 @@ async function removeBrowserCopy(entry: LocalFile) {
     try {
       return await takeFileBackup(shareId, () => {
         if (getLocalFile(shareId)?.id !== entry.id) throw new Error("The browser record changed.");
-        removeLocalFile(entry.id);
+        remove();
         removed = true;
       });
     } catch (error) {
@@ -185,8 +186,15 @@ export default function File() {
 
         <div className="file-actions">
           {verifiedShare && <button type="button" onClick={async () => {
-            try { await receiveFile((await currentFileShare(verifiedShare, refresh)).magnet); }
-            catch { toast.error("Could not receive this file. Reopen the share and try again."); }
+            const intent = beginFileReceive(verifiedShare.id);
+            try {
+              const share = await currentFileShare(verifiedShare, refresh);
+              await intent.identify(share.id);
+              const accepted = await withFileHistoryLock(() => intent.allows(share.id)
+                ? { transfer: receiveFile(share.magnet) } : undefined);
+              await accepted?.transfer;
+            } catch { toast.error("Could not receive this file. Reopen the share and try again."); }
+            finally { intent.close(); }
           }}>Receive file</button>}
           {personalFile && <>
             <Form action="edit" className="file-seed-action">
