@@ -158,6 +158,11 @@ test("the build checks main before checkout and gates image operations and deplo
       assert.match(step, /if: \*build_image\n/);
     }
   }
+  const verify = imageSteps.findIndex(step => step.includes("run: ./deploy-auto.sh verify\n"));
+  const login = imageSteps.findIndex(step => step.includes("docker/login-action"));
+  const buildVerified = imageSteps.findIndex(step => step.includes("run: ./deploy-auto.sh build-verified\n"));
+  assert.ok(verify >= 0 && verify < login && login < buildVerified);
+  assert.match(imageSteps[buildVerified], /W2W_REUSE_DEPLOYED_RUNTIME: \$\{\{ steps\.main\.outputs\.current == 'true' && '1' \|\| '0' \}\}/);
   assert.match(deploy, /if: .*needs\.build\.outputs\.current_main == 'true'\n +needs: build\n/);
 
   const directory = await mkdtemp(join(tmpdir(), "w2w-queue-test-"));

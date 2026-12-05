@@ -10,9 +10,10 @@ deploy_target=${DEPLOY_SERVER:-}
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'EOF'
-Usage: ./deploy-auto.sh verify|build|publish|release|rollback
+Usage: ./deploy-auto.sh verify|build|build-verified|publish|release|rollback
   verify   Require a clean checkout; install, typecheck, lint, test and build.
   build    Run verify, then build/load the linux/amd64 image tagged by full HEAD.
+  build-verified  Build/load the image for an already verified, clean HEAD.
   publish  Push the verified local image; print its immutable registry digest.
   release  Deploy the immutable image inside an automatic maintenance window.
   rollback Restore RELEASE_RECORD from a previous deployment on that server.
@@ -234,8 +235,9 @@ PY
 case "$action" in
   help|-h|--help) usage ;;
   verify) verify ;;
-  build)
-    verify
+  build|build-verified)
+    if [[ $action == build ]]; then verify; else require_verified; fi
+    rm -f -- "$verification_file.oci.tar"
     build_image
     printf 'Built local image: %s\n' "$image"
     ;;
