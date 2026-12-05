@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { config } from "dotenv";
 import Redis from "ioredis";
-import { FIELD_MAX_SIZE, TEXT_MAX_SIZE } from "./constants";
+import { FIELD_MAX_SIZE, MAGNET_MAX_SIZE, TEXT_MAX_SIZE } from "./constants";
 import { normalizeInfoHash } from "./infohash";
 import { isTextLanguage, type TextLanguage } from "./text-language";
 export { normalizeInfoHash } from "./infohash";
@@ -36,7 +36,7 @@ function checkedString(value: unknown, name: string, limit = FIELD_MAX_SIZE): st
 }
 
 export function parseMagnet(value: unknown): { id: string; magnet: string; filename: string; size: number } {
-  const magnet = checkedString(value, "magnet link").trim();
+  const magnet = checkedString(value, "magnet link", MAGNET_MAX_SIZE).trim();
   let url: URL;
   try { url = new URL(magnet); } catch { throw new ShareValidationError("A valid magnet link is required"); }
   if (url.protocol !== "magnet:" || !magnet.startsWith("magnet:?")) {
