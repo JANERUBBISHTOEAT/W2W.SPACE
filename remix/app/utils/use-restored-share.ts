@@ -15,7 +15,10 @@ export function useRestoredShare() {
         open();
         return true;
       }
-      toast[level](message, { action: { label: "Open new share", onClick: open } });
+      toast[level](message, {
+        duration: level === "warning" ? Infinity : undefined,
+        action: { label: "Open new share", onClick: open },
+      });
       return false;
     };
   };

@@ -56,7 +56,7 @@ async function editAnotherDraft(page, content) {
   return page.url();
 }
 
-async function openShareAfterEditingElsewhere(page, publish) {
+async function publishWhileEditingElsewhere(page, publish) {
   let release;
   const paused = new Promise(resolve => { release = resolve; });
   let published;
@@ -77,9 +77,7 @@ async function openShareAfterEditingElsewhere(page, publish) {
   await expect(open).toBeVisible();
   await expect(page).toHaveURL(editingURL);
   expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe(draft);
-  await open.click();
-  await expect(page).toHaveURL(new URL(`/texts/${published.id}`, editingURL).href);
-  await editorReady(page);
+  return { open, published };
 }
 
 async function history(page) {
@@ -125,6 +123,70 @@ const textLink = (page, text) => page.locator(`#sidebar nav a[href="${text.path}
 test.beforeEach(async ({ context, application }) => {
   test.setTimeout(60000);
   await localEditorAssets(context, application);
+});
+
+test("a text lookup stays available after filtering and respects navigation to another editor", async ({ page, application }) => {
+  const other = await createText(page, application);
+  await setContent(page, "My other text");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(textLink(page, other)).toBeVisible();
+  const created = await page.request.post(application.baseURL + "/api/new/text", {
+    data: { intent: "restore", content: "The shared text" },
+  });
+  expect(created.status()).toBe(201);
+  const found = await created.json();
+  const foundURL = `${application.baseURL}/texts/${found.id}`;
+  const open = page.getByRole("link", { name: "Open shared text" });
+  async function startLookup() {
+    await page.goto(application.baseURL + "/");
+    let lookup;
+    await page.route("**/api/new/token", route => { lookup = route; }, { times: 1 });
+    const input = page.getByRole("textbox", { name: "Share token" });
+    await input.fill(found.token);
+    await input.press("Enter");
+    await expect.poll(() => !!lookup).toBe(true);
+    const response = await lookup.fetch();
+    expect(await response.json()).toMatchObject({ type: "text", textId: found.id });
+    await expect(input).toHaveAttribute("aria-busy", "true");
+    return () => lookup.fulfill({ response });
+  }
+
+  const showFilteredResult = await startLookup();
+  await page.getByRole("searchbox", { name: "Search files" }).fill("notes");
+  const filteredURL = application.baseURL + "/?q=notes";
+  await expect(page).toHaveURL(filteredURL);
+  await showFilteredResult();
+  await expect(open).toBeVisible();
+  await expect(page.getByRole("button", { name: "Receive", exact: true })).toBeEnabled();
+  await expect(page.locator("#token-input-hint")).toHaveText("Open shared text");
+  await expect(page).toHaveURL(filteredURL);
+  await open.click();
+  await expect(page).toHaveURL(foundURL);
+
+  const showResultWhileLeaving = await startLookup();
+  let releaseLoader, markLoaderStarted;
+  const pausedLoader = new Promise(resolve => { releaseLoader = resolve; });
+  const loaderStarted = new Promise(resolve => { markLoaderStarted = resolve; });
+  await page.route(application.baseURL + other.path + ".data*", async route => {
+    const response = await route.fetch();
+    markLoaderStarted();
+    await pausedLoader;
+    await route.fulfill({ response });
+  });
+  await textLink(page, other).click();
+  await loaderStarted;
+  try {
+    await showResultWhileLeaving();
+    await expect(open).toBeVisible();
+  } finally {
+    releaseLoader();
+  }
+  await expect(page).toHaveURL(application.baseURL + other.path);
+  await editorReady(page);
+  expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe("My other text");
+
+  await page.goto(application.baseURL + "/?token=" + found.token);
+  await expect(page).toHaveURL(foundURL);
 });
 
 test("Cancel removes a new text and releases its token without creating history", async ({ page, application, redis }, testInfo) => {
@@ -291,7 +353,19 @@ test("an expired save keeps unsaved edits available for copying or publishing a 
   await expect(page.getByText(/Could not publish your edits/)).toBeVisible();
   await expect(unsaved).toHaveValue("# A text that expires before Save");
   await page.unroute("**/api/new/text");
-  await openShareAfterEditingElsewhere(page, publish);
+  const { open, published } = await publishWhileEditingElsewhere(page, publish);
+  await page.locator("[data-sonner-toast]").filter({ has: open })
+    .getByRole("button", { name: "Dismiss notification" }).click();
+  await expect(open).toHaveCount(0);
+  const publishedPath = "/texts/" + published.id;
+  const link = textLink(page, { path: publishedPath });
+  await expect(link).toContainText("Offline draft");
+  await expect.poll(() => storedTextBackup(page, published.id)).toMatchObject({
+    title: "Offline draft", content: "# A text that expires before Save", revision: published.revision,
+  });
+  await link.click();
+  await expect(page).toHaveURL(application.baseURL + publishedPath);
+  await editorReady(page);
   await expect(page.getByRole("textbox", { name: "Text filename" })).toHaveValue("Offline draft");
   expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe("# A text that expires before Save");
   expect(await redis.exists(`w2w:v2:share:text:${text.id}`)).toBe(0);
@@ -562,7 +636,10 @@ test("an expired saved text is restored in a new share after browser reload", as
   await expect(page.getByText("Could not republish this text. Your copy was kept.")).toBeVisible();
   await expect(restore).toBeEnabled();
   await page.unroute("**/api/new/text");
-  await openShareAfterEditingElsewhere(page, restore);
+  const { open, published } = await publishWhileEditingElsewhere(page, restore);
+  await open.click();
+  await expect(page).toHaveURL(application.baseURL + "/texts/" + published.id);
+  await editorReady(page);
   const restored = (await history(page))[0];
   expect(restored.id).not.toBe(text.id);
   expect((await history(page))).toHaveLength(1);

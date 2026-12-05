@@ -118,7 +118,16 @@ function RecoverEdits({ copy }: { copy: TextBackup }) {
     setPublishing(true);
     try {
       const restored = await publishCopy(copy);
-      showRestored(`/texts/${restored.id}`, "Your edits were published with a new share link.");
+      // Store the newly published body before exposing its history entry.
+      // A later removal must never be followed by a pending backup write.
+      let stored = true;
+      try { await saveTextBackup(restored.id, { ...copy, title: copy.title?.trim() || undefined }, restored.revision ?? 0); }
+      catch { stored = false; }
+      try { rememberText(restored); }
+      catch { stored = false; }
+      const path = `/texts/${restored.id}`;
+      if (stored) showRestored(path, "Your edits were published with a new share link.");
+      else showRestored(path, "Your edits were published. This browser could not finish saving your local copy.", "warning");
     } catch {
       toast.error("Could not publish your edits. You can still copy them here.");
     } finally { setPublishing(false); }

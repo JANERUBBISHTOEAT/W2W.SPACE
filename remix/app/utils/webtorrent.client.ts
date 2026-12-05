@@ -309,7 +309,7 @@ async function saveCompletedFiles(torrent: BrowserTorrent, session: ReceiveSessi
         if (session.cancelled) return;
         session.blobs.set(file, blob);
         const url = URL.createObjectURL(blob);
-        transfers.addFile(torrent.infoHash, file.name, url);
+        transfers.addFile(torrent.infoHash, file.name, url, torrent.files.length > 1 ? file.path : undefined);
         const link = document.createElement("a");
         link.href = url;
         link.download = file.name;

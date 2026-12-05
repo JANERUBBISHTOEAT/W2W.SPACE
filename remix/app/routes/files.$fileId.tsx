@@ -10,6 +10,7 @@ import type { FunctionComponent } from "react";
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
+import { DownloadLinks } from "~/components/TransferStatus";
 import { fileIconMap } from "~/utils/constants";
 import { copyFileToken, currentFileShare, getLocalFile, keepBackedUpFileInList, updateFileDetails, rememberShare, removeLocalFile, useLocalFile, withFileHistoryLock, type PublicShare, type LocalFile } from "~/utils/files.local";
 import { prettyBytes } from "~/utils/functions";
@@ -135,12 +136,13 @@ export default function File() {
       const message = outcome === "storage-full"
         ? "File restored and seeding. The original browser backup was kept."
         : "File restored and seeding. Keep this tab open.";
-      if (showRestored(`/files/${share.id}`, message)) refresh();
+      if (showRestored(`/files/${share.id}`, message, outcome === "storage-full" ? "warning" : "success")) refresh();
     } : undefined}
   />;
   if (!personalFile && expired) return <DeletedShare />;
   if (!personalFile && !publicShare) return <p>{loading ? "Loading…" : error || "This file is not in this browser."}</p>;
   const file = { ...(publicShare ?? personalFile?.share), notes: personalFile?.notes, filename: personalFile?.displayName || publicShare?.filename };
+  const shareId = personalFile?.shareId ?? publicShare?.id;
   const token = verifiedShare?.token;
   return (
     <div id="contact">
@@ -211,6 +213,7 @@ export default function File() {
             </Form>
           </>}
         </div>
+        {shareId && <DownloadLinks shareId={shareId} />}
       </div>
     </div>
   );
