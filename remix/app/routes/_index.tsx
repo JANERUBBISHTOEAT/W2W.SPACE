@@ -4,6 +4,7 @@ import {
   type ActionFunctionArgs,
   type LinksFunction,
   data,
+  Link,
   useFetcher,
   useLocation,
   useNavigate,
@@ -32,6 +33,8 @@ interface HomeActionData {
   token?: string;
   magnet?: string | null;
 }
+
+type TokenStatus = string | { textId: string };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const formData = await readBoundedForm(request);
@@ -68,7 +71,7 @@ export default function Index() {
   }, []);
   const transfers = useTransfers();
   const [tokenValue, setTokenValue] = useState("");
-  const [tokenStatus, setTokenStatus] = useState("");
+  const [tokenStatus, setTokenStatus] = useState<TokenStatus>("");
   const [tokenError, setTokenError] = useState(false);
   const inputValueRef = useRef("");
   const requestedRef = useRef<{ value: string; type: "token" | "magnet"; expectedShareId?: string; controller: AbortController }>();
@@ -86,13 +89,15 @@ export default function Index() {
     const value = raw.trim();
     if (!value) return;
     clearTimeout(debounceRef.current);
+    if (requestedRef.current?.value === value && requestedRef.current.type === type && requestedRef.current.expectedShareId === expectedShareId) return;
+    requestedRef.current?.controller.abort();
     if (type === "token" && !/^\d{1,6}$/.test(value)) {
+      requestedRef.current = undefined;
+      setLookupPending(false);
       setTokenError(true);
       setTokenStatus("Use a token with 1–6 digits.");
       return;
     }
-    if (requestedRef.current?.value === value && requestedRef.current.type === type && requestedRef.current.expectedShareId === expectedShareId) return;
-    requestedRef.current?.controller.abort();
     const request = { value, type, expectedShareId, controller: new AbortController() };
     const isCurrentPage = capturePage();
     requestedRef.current = request;
@@ -101,7 +106,7 @@ export default function Index() {
     setTokenStatus(type === "token" ? "Finding your share…" : "Connecting to peers…");
     const current = () => requestedRef.current === request &&
       (type === "magnet" || inputValueRef.current.trim() === value);
-    const status = (message: string, error = false) => {
+    const status = (message: TokenStatus, error = false) => {
       if (!mountedRef.current || !current()) return;
       setTokenStatus(message);
       setTokenError(error);
@@ -133,6 +138,7 @@ export default function Index() {
               }
             }).catch(() => toast.error("The transfer continues, but its share could not be saved. Paste the magnet again to retry."));
         });
+        status("");
         return;
       }
       const body = new URLSearchParams({ intent: "acquireMagnet", token: value });
@@ -145,6 +151,7 @@ export default function Index() {
       if (!current()) return;
       if (!response.ok || result.error) throw new Error(result.error || "Could not find this share. Try again.");
       if (result.type === "text" && result.textId) {
+        status({ textId: result.textId });
         if (isCurrentPage()) navigate(`/texts/${result.textId}`);
         return;
       }
@@ -155,6 +162,7 @@ export default function Index() {
       status("Share found. Connecting to peers…");
       try { rememberShare(result.share, "receive"); } catch { /* Storage failure must not stop an accepted download. */ }
       await receiveFile(result.magnet);
+      status("");
     })().catch((error: unknown) => {
       if (!current()) return;
       const message = error instanceof Error ? error.message : "Could not start file sharing. Try again.";
@@ -328,7 +336,9 @@ export default function Index() {
             </svg>
           </button>
         </form>
-        {tokenStatus && <span id="token-input-hint" className="token-input-hint" data-error={tokenError} role="status">{tokenStatus}</span>}
+        {tokenStatus && <span id="token-input-hint" className="token-input-hint" data-error={tokenError} role="status">
+          {typeof tokenStatus === "string" ? tokenStatus : <Link to={`/texts/${tokenStatus.textId}`}>Open shared text</Link>}
+        </span>}
       </div>
       <div id="fileList">
         {transfers.files.map((file) => <div key={file.url}><a href={file.url} download={file.name}>Download file{file.name}</a></div>)}
