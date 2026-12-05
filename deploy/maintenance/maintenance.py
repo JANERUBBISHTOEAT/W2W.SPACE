@@ -151,14 +151,7 @@ class Maintenance:
         self.certificate_hash = digest(certificate)
         root_hash = hashlib.sha1(b"/").hexdigest()
         require(not (self.hook.parent / (self.args.host + "_" + root_hash + "_location_override")).exists(), "A more specific root hook already exists")
-        for name in filter(None, docker("ps", "-q").splitlines()):
-            item = inspect(name)
-            hostnames = item["env"].get("VIRTUAL_HOST", "").split(",")
-            if self.args.host not in hostnames:
-                continue
-            require(not item["env"].get("VIRTUAL_HOST_MULTIPORTS") and item["env"].get("VIRTUAL_PATH", "/") == "/", "Custom virtual paths need a separately reviewed maintenance plan")
-            require(item["env"].get("HTTPS_METHOD", "redirect") == "redirect" and not item["env"].get("CERT_NAME"), "Custom HTTPS/certificate policy needs separate review")
-            require(item["id"] in {(inspect(self.args.app) or {}).get("id"), (self.anchor() or {}).get("id")}, "Another container owns this virtual host")
+        self.check_virtual_hosts()
         self.app = inspect(self.args.app)
         if self.app and self.app["running"]:
             require(self.app["env"].get("TRUSTED_PROXY_CIDRS") == self.proxy_ip + "/32", "The immediate proxy trust is not the reviewed exact /32")
@@ -173,6 +166,32 @@ class Maintenance:
             locations = re.findall(r"\blocation\s+([^\{]+)\{", contents)
             require(all("/.well-known/acme-challenge/" in value for value in locations), "Existing custom locations need separate maintenance review")
             require(not re.search(r"(?m)^\s*(?:include|if|return|rewrite|error_page|proxy_pass|fastcgi_pass|uwsgi_pass)\b", contents), "Custom snippet routing needs separate maintenance review")
+
+    def check_virtual_hosts(self):
+        has_multiport_hosts = False
+        for name in filter(None, docker("ps", "-q").splitlines()):
+            item = inspect(name)
+            # docker-gen gives MULTIPORTS precedence over VIRTUAL_HOST.
+            if item["env"].get("VIRTUAL_HOST_MULTIPORTS"):
+                has_multiport_hosts = True
+                continue
+            hostnames = [host.strip().lower() for host in item["env"].get("VIRTUAL_HOST", "").split(",")]
+            if self.args.host not in hostnames:
+                continue
+            require(item["env"].get("VIRTUAL_PATH", "/") == "/", "Custom virtual paths need a separately reviewed maintenance plan")
+            require(item["env"].get("HTTPS_METHOD", "redirect") == "redirect" and not item["env"].get("CERT_NAME"), "Custom HTTPS/certificate policy needs separate review")
+            require(item["id"] in {(inspect(self.args.app) or {}).get("id"), (self.anchor() or {}).get("id")}, "Another container owns this virtual host")
+        if has_multiport_hosts:
+            # Read just the hostname keys using the pinned proxy's own YAML parser.
+            # These declarations may use quoted keys, aliases or inline maps.
+            command = """exec docker-gen /dev/stdin <<'W2W_HOSTS'
+{{- range $yaml, $_ := groupBy . "Env.VIRTUAL_HOST_MULTIPORTS" }}
+{{- range $host, $_ := fromYaml $yaml }}{{ println $host }}{{ end }}
+{{- end }}
+W2W_HOSTS"""
+            declared_hosts = docker("exec", self.args.proxy, "sh", "-c", command)
+            require(self.args.host not in {host.strip().lower() for host in declared_hosts.splitlines()},
+                    "A multiport declaration routes this virtual host; review its paths before maintenance")
 
     def request(self, path="/health"):
         context = ssl.create_default_context(cafile=self.args.ca_file)

@@ -195,6 +195,25 @@ class ComposeTemplateTests(unittest.TestCase):
         self.assertEqual(proxy["environment"]["TRUST_DOWNSTREAM_PROXY"], "false")
 
 
+class VirtualHostPreflightTests(unittest.TestCase):
+    def test_multiport_ownership_without_virtual_host(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = argparse.Namespace(compose_dir=directory, host="maintenance.test", proxy="proxy",
+                                      app="remix", probe_address=None)
+            tool = MAINTENANCE.Maintenance(args)
+            for owner in ("unrelated.test", args.host):
+                with self.subTest(owner=owner):
+                    container = {"env": {"VIRTUAL_HOST_MULTIPORTS": owner + ": {/api: {port: 3000}}"}}
+                    with mock.patch.object(MAINTENANCE, "inspect", return_value=container), \
+                            mock.patch.object(MAINTENANCE, "docker", side_effect=["backend", owner]) as docker:
+                        if owner == args.host:
+                            with self.assertRaisesRegex(RuntimeError, "multiport declaration"):
+                                tool.check_virtual_hosts()
+                        else:
+                            tool.check_virtual_hosts()
+                        self.assertEqual(docker.call_args.args[:4], ("exec", args.proxy, "sh", "-c"))
+
+
 class TransactionTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="w2w-auto-release-unit-")
