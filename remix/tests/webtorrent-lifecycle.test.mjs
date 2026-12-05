@@ -401,3 +401,23 @@ test("forgetting an active receive prevents its late blob read from recreating l
   assert.equal(api.getTransferSnapshot().files.length, 0);
   assert.equal(torrent.destroyed, false);
 });
+
+test("an authenticated original torrent loads local streams without creating new metainfo", async () => {
+  const { api, client } = fixture();
+  const metainfo = new Uint8Array([1, 2, 3]);
+  const torrent = client.nextTorrent;
+  const file = Object.assign(new File(["local bytes"], "example.txt"), { hash });
+  client.add = (input, options, onReady) => {
+    assert.equal(input, metainfo);
+    assert.equal(options.deselect, true);
+    queueMicrotask(() => { torrent.ready = true; onReady(torrent); });
+    return torrent;
+  };
+  torrent.load = async ([stream], done) => {
+    assert.equal(await new Response(stream).text(), "local bytes");
+    torrent.done = true;
+    done();
+  };
+  assert.equal(await api.seedFile(file, file.name, { expectedInfoHash: hash, torrentFile: metainfo }), torrent);
+  assert.equal(client.seedCalls.length, 0);
+});

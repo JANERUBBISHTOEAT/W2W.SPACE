@@ -13,7 +13,7 @@ import DeletedShare from "~/components/DeletedShare";
 import { fileIconMap } from "~/utils/constants";
 import { getLocalFile, keepBackedUpFileInList, updateFileDetails, rememberShare, removeLocalFile, useLocalFile, type PublicShare, type LocalFile } from "~/utils/files.local";
 import { prettyBytes } from "~/utils/functions";
-import { deleteBackup, getBackup, restoreFileBackupIfMissing, saveBackup, takeFileBackup, useBackupAvailability } from "~/utils/share-backups";
+import { deleteBackup, filesFromBackup, getBackup, restoreFileBackupIfMissing, saveBackup, takeFileBackup, useBackupAvailability } from "~/utils/share-backups";
 import { forgetReceivedFile, receiveFile, seedFile } from "~/utils/webtorrent.client";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
@@ -115,14 +115,10 @@ export default function File() {
     onRestore={backupId ? async () => {
       const copy = await getBackup("file", backupId);
       if (!copy?.entries.length) throw new Error("No local copy in this browser.");
-      const files = copy.entries.map(({name, path, blob}) => {
-        const file = new window.File([blob], name, { type: blob.type });
-        const prefix = `${copy.name}/`;
-        const relative = path?.startsWith(prefix) ? path.slice(prefix.length) : path;
-        if (relative && relative !== name) Object.defineProperty(file, "fullPath", { value: relative });
-        return file;
-      });
-      const torrent = await seedFile(files.length === 1 && !copy.entries[0].path?.includes("/") ? files[0] : files, copy.name);
+      const files = filesFromBackup(copy);
+      const torrent = await seedFile(files, copy.name, copy.torrentFile ? {
+        expectedInfoHash: backupId, torrentFile: copy.torrentFile,
+      } : undefined);
       const response = await fetch("/api/files", {
         method: "POST", body: new URLSearchParams({
           intent: "publish", magnet: torrent.magnetURI, filename: torrent.name,
@@ -132,7 +128,7 @@ export default function File() {
       if (!response.ok) throw new Error("Could not renew this share. Your copy was kept.");
       const { share }: { share: PublicShare } = await response.json();
       if (!share?.id) throw new Error("Could not renew this share. Your copy was kept.");
-      if (share.id !== backupId) await saveBackup("file", share.id, copy);
+      if (share.id !== backupId) await saveBackup("file", share.id, { ...copy, torrentFile: torrent.torrentFile });
       const restored = rememberShare(share, "seed", personalFile.id, {}, backupId);
       if (share.id !== backupId) await deleteBackup("file", backupId);
       navigate(`/files/${restored.shareId || restored.id}`);

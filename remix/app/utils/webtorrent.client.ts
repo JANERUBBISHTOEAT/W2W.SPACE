@@ -4,7 +4,7 @@ import { prettyBytes } from "./functions";
 import { createTransferState } from "./transfer-state";
 import { normalizeInfoHash } from "./infohash";
 import { getLocalFile, LOCAL_FILES_KEY } from "./files.local";
-import { saveBackup, type FileBackup } from "./share-backups";
+import { getBackup, saveBackup, type FileBackup } from "./share-backups";
 
 // @types/webtorrent describes the pre-v2 callback API. Keep the current browser
 // Promise-based file API explicit at this boundary instead of using `any`.
@@ -18,6 +18,7 @@ export interface BrowserTorrentFile {
 export interface BrowserTorrent {
   readonly infoHash: string;
   readonly magnetURI: string;
+  readonly torrentFile?: Uint8Array;
   readonly name: string;
   readonly length: number;
   readonly progress: number;
@@ -32,13 +33,14 @@ export interface BrowserTorrent {
   on(event: "download" | "upload", listener: (bytes: number) => void): this;
   on(event: "error" | "warning", listener: (error: Error | string) => void): this;
   off(event: string, listener: () => void): this;
+  load(streams: ReadableStream<Uint8Array>[], callback: (error?: Error | null) => void): Promise<unknown>;
   destroy(): void;
 }
 
 export interface BrowserTorrentClient {
   readonly torrents: BrowserTorrent[];
   get(magnet: string): Promise<BrowserTorrent | null>;
-  add(magnet: string): BrowserTorrent;
+  add(input: string | Uint8Array, options?: { deselect: boolean; announce?: string[] }, ready?: (torrent: BrowserTorrent) => void): BrowserTorrent;
   seed(file: File | File[], options: { name?: string; announce?: string[] }, callback: (torrent: BrowserTorrent) => void): BrowserTorrent;
   on(event: "error", listener: (error: Error | string) => void): this;
 }
@@ -161,13 +163,27 @@ function track(torrent: BrowserTorrent) {
 export async function seedFile(
   file: File | File[],
   name?: string,
-  options: { expectedInfoHash?: string; announce?: string[]; signal?: AbortSignal } = {},
+  options: { expectedInfoHash?: string; torrentFile?: Uint8Array; announce?: string[]; signal?: AbortSignal } = {},
 ): Promise<BrowserTorrent> {
   const { expectedInfoHash, announce, signal } = options;
   const finishPreparing = transfers.prepare();
   try {
-    if (expectedInfoHash) await verifySeed(file, name, expectedInfoHash, signal);
+    let torrentFile = options.torrentFile;
+    if (expectedInfoHash) {
+      if (!torrentFile) {
+        const cached = await getBackup("file", expectedInfoHash).catch(() => undefined);
+        torrentFile = cached?.torrentFile;
+        if (!torrentFile && clientPromise) {
+          const active = await (await clientPromise).get(expectedInfoHash);
+          if (active?.ready) torrentFile = active.torrentFile;
+        }
+      }
+      await verifySeed(file, name, expectedInfoHash, signal, torrentFile);
+    } else if (torrentFile) {
+      throw new Error("An original torrent requires its expected infoHash.");
+    }
     const client = await loadTorrentClient();
+    const existing = torrentFile && expectedInfoHash ? await client.get(expectedInfoHash) : null;
     signal?.throwIfAborted();
     return await new Promise<BrowserTorrent>((resolve, reject) => {
       let settled = false;
@@ -183,18 +199,38 @@ export async function seedFile(
         if (preparing && !preparing.destroyed) preparing.destroy();
       };
       signal?.addEventListener("abort", cancel, { once: true });
+      const complete = (torrent: BrowserTorrent) => {
+        if (settled) return;
+        if (!torrent.done) {
+          fail(new Error("This file is already downloading. It will seed when complete."));
+          return;
+        }
+        settled = true;
+        signal?.removeEventListener("abort", cancel);
+        track(torrent);
+        resolve(torrent);
+      };
       try {
-        preparing = client.seed(file, { name, announce }, (torrent) => {
-          if (settled) return;
-          if (!torrent.done) {
-            fail(new Error("This file is already downloading. It will seed when complete."));
-            return;
-          }
-          settled = true;
-          signal?.removeEventListener("abort", cancel);
-          track(torrent);
-          resolve(torrent);
-        });
+        if (existing) return complete(existing);
+        if (torrentFile) {
+          // The worker authenticated every local piece before adding this
+          // torrent. Load the checked streams under their original metainfo.
+          preparing = client.add(torrentFile, { deselect: true, announce }, (torrent) => {
+            if (settled) return;
+            if (torrent !== preparing || torrent.done) return complete(torrent);
+            const onLoadError = (error: unknown) => {
+              fail(error);
+              if (!torrent.destroyed) torrent.destroy();
+            };
+            const files = Array.isArray(file) ? file : [file];
+            void torrent.load(files.map(entry => entry.stream()), error => {
+              if (error) onLoadError(error);
+              else complete(torrent);
+            }).catch(onLoadError);
+          });
+        } else {
+          preparing = client.seed(file, { name, announce }, complete);
+        }
         preparing.on("error", fail);
       } catch (error) {
         fail(error);
