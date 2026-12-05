@@ -495,6 +495,7 @@ test.describe("responsive layout", () => {
       await page.locator("#mobile-search").click();
       await expect(search).toHaveValue("");
       await search.pressSequentially("project");
+      await expect(search).toHaveValue("project");
       await expect(page).toHaveURL(application.baseURL + "/?q=project");
       await expect(page.locator(`#sidebar nav a[href="${filePath}"]`)).toBeVisible();
       await page.goBack();
@@ -504,6 +505,11 @@ test.describe("responsive layout", () => {
       await page.goForward();
       await expect(search).toHaveValue("project");
       await expect(page.locator(`#sidebar nav a[href="${textPath}"]`)).toHaveCount(0);
+      await search.press("Backspace");
+      await search.pressSequentially("tion");
+      await expect(search).toHaveValue("projection");
+      await expect(page).toHaveURL(application.baseURL + "/?q=projection");
+      await expect(page.locator("#sidebar nav li")).toHaveCount(0);
     });
 
     test("a tap receives short tokens without Return and coalesces six-digit auto-submit", async ({ page, context, application }) => {

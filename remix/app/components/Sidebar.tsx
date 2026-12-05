@@ -1,5 +1,5 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { Form, Link, NavLink, useLocation, useNavigate } from "react-router";
+import { Form, Link, NavLink, useLocation, useNavigate, useNavigationType } from "react-router";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactElement } from "react";
 import { fileIconMap } from "~/utils/constants";
 import type { LocalFile } from "~/utils/files.local";
@@ -50,9 +50,15 @@ function ItemTooltip({ label, children }: { label: string; children: ReactElemen
 export default function Sidebar({ items, searching }: { items: SidebarItem[]; searching: boolean }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const [detailFilter, setDetailFilter] = useState<{ key: string; value: string }>();
-  const urlQuery = new URLSearchParams(location.search).get("q");
-  const q = detailFilter?.key === location.key ? detailFilter.value : urlQuery ?? "";
+  const navigationType = useNavigationType();
+  const [q, setQuery] = useState(() => new URLSearchParams(location.search).get("q") ?? "");
+  useEffect(() => {
+    // The input may already be ahead of a completed search navigation.
+    // Opening a link or traversing history restores the destination's filter.
+    if (navigationType === "POP" || !location.state?.sidebarSearch) {
+      setQuery(new URLSearchParams(location.search).get("q") ?? "");
+    }
+  }, [location, navigationType]);
   const query = q.toLowerCase();
   const visibleItems = !query ? items : items.filter(item => {
     const label = item.kind === "file"
@@ -61,12 +67,12 @@ export default function Sidebar({ items, searching }: { items: SidebarItem[]; se
     return label.toLowerCase().includes(query);
   });
   function search(value: string) {
+    setQuery(value);
     if (location.pathname === "/") {
       navigate({ search: new URLSearchParams({ q: value }).toString() }, {
-        replace: urlQuery !== null, preventScrollReset: true, flushSync: true,
+        replace: new URLSearchParams(window.location.search).has("q"),
+        state: { sidebarSearch: true }, preventScrollReset: true,
       });
-    } else {
-      setDetailFilter({ key: location.key, value });
     }
   }
   const [preferences, setPreferences] = useState<Preferences>({ width: DEFAULT_WIDTH, collapsed: false });
