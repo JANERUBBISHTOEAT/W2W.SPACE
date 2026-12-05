@@ -135,10 +135,10 @@ async function fixture(t, options = {}) {
 
 test("a rerun cannot replace a pending main release in the workflow queue", async () => {
   const workflow = await readFile(new URL("../../.github/workflows/deploy.yml", import.meta.url), "utf8");
-  const concurrency = workflow.match(/^concurrency:\n(?:  .*\n)+/m)?.[0];
+  const concurrency = workflow.match(/^concurrency:\n(?: {2}.*\n)+/m)?.[0];
   assert.ok(concurrency, "The deployment must use a workflow-level concurrency group");
-  assert.match(concurrency, /^  queue: max$/m);
-  assert.match(concurrency, /^  cancel-in-progress: false$/m);
+  assert.match(concurrency, /^ {2}queue: max$/m);
+  assert.match(concurrency, /^ {2}cancel-in-progress: false$/m);
 });
 
 const platform = { skip: process.platform === "win32" ? "The server release script requires Linux Bash/flock/Python" : false };
