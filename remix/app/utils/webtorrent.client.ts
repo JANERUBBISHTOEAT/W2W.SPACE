@@ -3,7 +3,7 @@ import { verifySeed } from "./verify-seed.client";
 import { prettyBytes } from "./functions";
 import { createTransferState } from "./transfer-state";
 import { normalizeInfoHash } from "./infohash";
-import { beginFileReceive, getLocalFile, LOCAL_FILES_KEY } from "./files.local";
+import { beginFileReceive, getLocalFile } from "./files.local";
 import { getBackup, saveBackup, type FileBackup } from "./share-backups";
 
 // @types/webtorrent describes the pre-v2 callback API. Keep the current browser
@@ -65,27 +65,10 @@ interface ReceiveSession {
   blobs: Map<BrowserTorrentFile, Blob>;
 }
 const receiving = new Map<string, ReceiveSession>();
-// Storage events cross tabs and are queued in order. Match the removed local
-// record's ID so a delayed event cannot cancel a freshly received replacement.
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key === null) {
       for (const id of receiving.keys()) void forgetReceivedFile(id);
-      return;
-    }
-    if (event.key !== LOCAL_FILES_KEY || !event.oldValue || !receiving.size) return;
-    type Entry = { id: string; shareId?: string };
-    let previous: Entry[], next: Entry[];
-    try {
-      previous = JSON.parse(event.oldValue);
-      next = JSON.parse(event.newValue || "[]");
-    } catch { return; }
-    if (!Array.isArray(previous) || !Array.isArray(next)) return;
-    const remaining = new Set(next.map(entry => entry?.id));
-    for (const entry of previous) {
-      if (!entry?.shareId || remaining.has(entry.id)) continue;
-      const session = receiving.get(entry.shareId);
-      if (session && !session.intent.allows(entry.shareId)) void forgetReceivedFile(entry.shareId);
     }
   });
 }
