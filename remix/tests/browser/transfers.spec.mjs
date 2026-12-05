@@ -1,4 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { test as base, expect } from "@playwright/test";
 import Redis from "ioredis";
 import TrackerServer from "bittorrent-tracker/server";
@@ -694,11 +695,16 @@ test("removing one received share revokes only its links and a new receive resto
     }
 
     const [first, second] = shares;
+    await page.locator(`nav a[href="/files/${first.id}"]`).click();
+    await expect(page.locator("#fileList a")).toHaveCount(1);
+    await expect(page.locator("#fileList a")).toHaveAttribute("href", first.url);
     const deletingTab = await receiver.context.newPage();
     await deletingTab.goto(application.baseURL + "/files/" + first.id);
     await deletingTab.getByRole("button", { name: "Delete", exact: true }).click();
     await deletingTab.getByRole("button", { name: "Yes, delete it!" }).click();
     await expect(deletingTab).toHaveURL(application.baseURL + "/");
+    await expect(page.locator("#fileList a")).toHaveCount(0);
+    await page.getByRole("link", { name: "Home", exact: true }).click();
     await expect(page.locator("#fileList a")).toHaveCount(1);
     expect(await localFileCopy(page, first.id)).toBeNull();
     expect(await page.evaluate(url => fetch(url).then(() => true, () => false), first.url)).toBe(false);
@@ -802,7 +808,64 @@ test("a first-time visitor receives a file from its public URL and an offline se
     const download = receive.waitForEvent("download", { timeout: 45000 });
     await receive.getByRole("button", { name: "Receive file" }).click();
     expect(await readFile(await (await download).path())).toEqual(bytes);
+    const link = receive.getByRole("link", { name: "Download direct.txt", exact: true });
+    const manual = receive.waitForEvent("download");
+    await link.click();
+    expect(await readFile(await (await manual).path())).toEqual(bytes);
     expect(await receive.evaluate(() => JSON.parse(localStorage.getItem("w2w.files.v1")).length)).toBe(1);
+    expect(receiver.pageErrors).toEqual([]);
+  } finally {
+    await receiver.stop();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
+test("each file in a received torrent can be saved again from its share page", async ({ browser, application }) => {
+  test.setTimeout(90000);
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const receiver = await localPeerContext(browser, application, tracker);
+  try {
+    const seed = await sender.context.newPage();
+    await seed.goto(application.baseURL);
+    await seed.route("**/test-torrent-peer.js", route => route.fulfill({
+      contentType: "text/javascript",
+      path: fileURLToPath(new URL("../../node_modules/webtorrent/dist/webtorrent.min.js", import.meta.url)),
+    }));
+    const metadata = await seed.evaluate(async () => {
+      const { default: WebTorrent } = await import("/test-torrent-peer.js");
+      const client = new WebTorrent();
+      const files = ["left", "right"].map(folder => {
+        const file = new File([folder], "notes.txt");
+        Object.defineProperty(file, "fullPath", { value: `collection/${folder}/notes.txt` });
+        return file;
+      });
+      const torrent = await new Promise((resolve, reject) => {
+        client.on("error", reject);
+        client.seed(files, { name: "collection", announce: ["wss://tracker.test/announce"] }, resolve).on("error", reject);
+      });
+      return { magnet: torrent.magnetURI, filename: torrent.name, filesize: String(torrent.length) };
+    });
+    const response = await seed.request.post(application.baseURL + "/api/new/token", { form: { intent: "acquireToken", ...metadata } });
+    expect(response.ok()).toBe(true);
+    const { share } = await response.json();
+    const page = await receiver.context.newPage();
+    await page.goto(application.baseURL + "/files/" + share.id);
+    await page.getByRole("button", { name: "Receive file" }).click();
+    const links = page.locator("#fileList a");
+    await expect(links).toHaveCount(2, { timeout: 45000 });
+    await page.getByRole("button", { name: "Receive file" }).click();
+    for (const folder of ["left", "right"]) {
+      const link = links.filter({ hasText: `${folder}/notes.txt` });
+      const fileURL = await link.getAttribute("href");
+      const manual = page.waitForEvent("download", { predicate: download => download.url() === fileURL });
+      await link.click();
+      const downloaded = await manual;
+      expect(downloaded.suggestedFilename()).toBe("notes.txt");
+      expect(await readFile(await downloaded.path(), "utf8")).toBe(folder);
+    }
+    await expect(links).toHaveCount(2);
     expect(receiver.pageErrors).toEqual([]);
   } finally {
     await receiver.stop();

@@ -16,7 +16,7 @@ import { createPastedFile, getLocalFile, rememberShare } from "~/utils/files.loc
 import { normalizeInfoHash } from "~/utils/infohash";
 import type { PublicShare } from "~/utils/files.local";
 import { receiveFile, rememberTorrentBackup } from "~/utils/webtorrent.client";
-import { useTransfers } from "~/components/TransferStatus";
+import { DownloadLinks } from "~/components/TransferStatus";
 import { usePageNavigation } from "~/utils/use-page-navigation";
 import tokenInputStyles from "~/styles/token-input.css?url";
 
@@ -69,7 +69,6 @@ export default function Index() {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
-  const transfers = useTransfers();
   const [tokenValue, setTokenValue] = useState("");
   const [tokenStatus, setTokenStatus] = useState<TokenStatus>("");
   const [tokenError, setTokenError] = useState(false);
@@ -340,9 +339,7 @@ export default function Index() {
           {typeof tokenStatus === "string" ? tokenStatus : <Link to={`/texts/${tokenStatus.textId}`}>Open shared text</Link>}
         </span>}
       </div>
-      <div id="fileList">
-        {transfers.files.map((file) => <div key={file.url}><a href={file.url} download={file.name}>Download file{file.name}</a></div>)}
-      </div>
+      <DownloadLinks />
       <div className="footer">
         <a className="visitor-badge" href="https://visitorbadge.io/status?path=https%3A%2F%2Fw2w.space%2F">
           <img src="https://api.visitorbadge.io/api/combined?path=https%3A%2F%2Fw2w.space%2F&countColor=%2337d67a&style=plastic&labelStyle=none" alt="Visitor badge" />

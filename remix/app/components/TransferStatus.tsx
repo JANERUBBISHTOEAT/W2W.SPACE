@@ -13,6 +13,17 @@ export function useTransfers() {
   return snapshot;
 }
 
+export function DownloadLinks({ shareId }: { shareId?: string }) {
+  const { files } = useTransfers();
+  const downloads = shareId ? files.filter(file => file.shareId === shareId) : files;
+  if (shareId && !downloads.length) return null;
+  return <div id="fileList">
+    {downloads.map(file => <div key={file.url}>
+      <a href={file.url} download={file.name}>Download {file.path || file.name}</a>
+    </div>)}
+  </div>;
+}
+
 export default function TransferStatus() {
   const snapshot = useTransfers();
   const active = hasActiveTransfers(snapshot);
