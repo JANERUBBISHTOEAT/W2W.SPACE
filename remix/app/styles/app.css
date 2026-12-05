@@ -691,7 +691,8 @@ body:not(:has(.transfer-status)) #detail:has(#index-page) {
   #contact .file-message { grid-column: 1 / -1; margin: 4px 0; }
   #contact .file-actions { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0 0; }
   #contact .file-actions button { width: 100%; min-height: 44px; }
-  #contact .file-actions form:first-child button { color: white; background: #3992ff; }
+  #contact .file-actions .file-seed-action button,
+  #contact .file-actions > button:only-child { color: white; background: #3992ff; }
   #contact-form { width: 100%; gap: 16px; }
   #contact-form input,
   #contact-form textarea,

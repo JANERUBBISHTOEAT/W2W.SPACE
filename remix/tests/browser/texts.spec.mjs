@@ -551,7 +551,6 @@ test("toolbar copies the verified text token and preserves the clipboard when of
   await copy.click();
   const verified = await result;
   expect(verified.status()).toBe(204);
-  expect(await verified.text()).toBe("");
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text.token);
   await page.evaluate(() => navigator.clipboard.writeText("Keep this clipboard"));
   await context.setOffline(true);

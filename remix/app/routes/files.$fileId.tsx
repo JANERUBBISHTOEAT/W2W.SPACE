@@ -183,7 +183,7 @@ export default function File() {
             catch { toast.error("Could not receive this file. Reopen the share and try again."); }
           }}>Receive file</button>}
           {personalFile && <>
-            <Form action="edit">
+            <Form action="edit" className="file-seed-action">
               <button type="submit">Seed</button>
             </Form>
 
