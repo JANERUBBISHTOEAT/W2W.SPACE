@@ -69,7 +69,7 @@ export default function Index() {
   const [tokenStatus, setTokenStatus] = useState("");
   const [tokenError, setTokenError] = useState(false);
   const inputValueRef = useRef("");
-  const requestedRef = useRef<{ value: string; type: "token" | "magnet"; controller: AbortController }>();
+  const requestedRef = useRef<{ value: string; type: "token" | "magnet"; expectedShareId?: string; controller: AbortController }>();
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
   const restoreFetcher = useFetcher<{ success?: boolean; url?: string; error?: string }>();
   const { submit: restore, state: restoreState, data: restoreData } = restoreFetcher;
@@ -77,8 +77,9 @@ export default function Index() {
   const handledDataRef = useRef<HomeActionData>();
   const shownMessageKeyRef = useRef<string>();
   const handledTokenRef = useRef<string>();
+  const linkedShareRef = useRef<string>();
 
-  const handleDownload = useCallback((raw: string, type: "token" | "magnet") => {
+  const handleDownload = useCallback((raw: string, type: "token" | "magnet", expectedShareId?: string) => {
     const value = raw.trim();
     if (!value) return;
     clearTimeout(debounceRef.current);
@@ -87,9 +88,9 @@ export default function Index() {
       setTokenStatus("Use a token with 1–6 digits.");
       return;
     }
-    if (requestedRef.current?.value === value && requestedRef.current.type === type) return;
+    if (requestedRef.current?.value === value && requestedRef.current.type === type && requestedRef.current.expectedShareId === expectedShareId) return;
     requestedRef.current?.controller.abort();
-    const request = { value, type, controller: new AbortController() };
+    const request = { value, type, expectedShareId, controller: new AbortController() };
     requestedRef.current = request;
     setTokenError(false);
     setLookupPending(true);
@@ -130,8 +131,10 @@ export default function Index() {
         });
         return;
       }
+      const body = new URLSearchParams({ intent: "acquireMagnet", token: value });
+      if (expectedShareId !== undefined) body.set("expectedShareId", expectedShareId);
       const response = await fetch("/api/new/token", {
-        method: "POST", body: new URLSearchParams({ intent: "acquireMagnet", token: value }),
+        method: "POST", body,
         signal: AbortSignal.any([request.controller.signal, AbortSignal.timeout(30000)]),
       });
       const result: HomeActionData = await response.json();
@@ -161,6 +164,7 @@ export default function Index() {
   }, [navigate]);
 
   const changeToken = (value: string) => {
+    linkedShareRef.current = undefined;
     inputValueRef.current = value;
     setTokenValue(value);
     const invalid = Boolean(value.trim()) && !/^\d{1,6}$/.test(value.trim());
@@ -196,6 +200,7 @@ export default function Index() {
       if (!text) return;
       if (/^\d+$/.test(text)) {
         event.preventDefault();
+        linkedShareRef.current = undefined;
         inputValueRef.current = text;
         setTokenValue(text);
         handleDownload(text, "token");
@@ -209,12 +214,14 @@ export default function Index() {
   }, [handleDownload, navigate]);
 
   useEffect(() => {
-    const token = new URLSearchParams(location.search).get("token");
-    if (!token || handledTokenRef.current === token) return;
-    handledTokenRef.current = token;
+    const params = new URLSearchParams(location.search);
+    const token = params.get("token");
+    if (!token || handledTokenRef.current === location.search) return;
+    handledTokenRef.current = location.search;
     inputValueRef.current = token;
     setTokenValue(token);
-    handleDownload(token, "token");
+    linkedShareRef.current = params.get("shareId") ?? undefined;
+    handleDownload(token, "token", linkedShareRef.current);
   }, [location.search, handleDownload]);
 
   useEffect(() => {
@@ -266,7 +273,7 @@ export default function Index() {
       <div className="token-input-area">
         <form className="token-receive-form" data-error={tokenError} onSubmit={(event) => {
           event.preventDefault();
-          if (!lookupPending) handleDownload(inputValueRef.current, "token");
+          if (!lookupPending) handleDownload(inputValueRef.current, "token", linkedShareRef.current);
         }}>
           <Tooltip.Provider delayDuration={250}>
             <Tooltip.Root>
@@ -288,6 +295,7 @@ export default function Index() {
                     event.preventDefault();
                     event.stopPropagation();
                     if (type === "token") {
+                      linkedShareRef.current = undefined;
                       inputValueRef.current = text;
                       setTokenValue(text);
                     }

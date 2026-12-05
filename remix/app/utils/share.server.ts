@@ -281,7 +281,7 @@ export async function getFileShares(ids: string[]): Promise<(FileShare | null)[]
   return records.map(raw => raw === null ? null : JSON.parse(raw) as FileShare);
 }
 export function getShare(id: string) { return read<FileShare>("file", id, false); }
-export function accessShare(id: string) { return read<FileShare>("file", id, true); }
+export function accessShare(id: string, expectedToken?: string) { return read<FileShare>("file", id, true, expectedToken); }
 export function createTextShare(content = "# Welcome to Text Editor\n\nStart typing...", options: { draft?: boolean; title?: string; language?: TextLanguage } = {}) {
   checkedString(content, "text content", TEXT_MAX_SIZE);
   const title = checkedTextTitle(options.title);

@@ -122,7 +122,18 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal(received.fileId, hash);
     assert.equal(received.magnet, created.magnet);
     response = await second(`/token/${created.token}`);
-    assert.equal(response.headers.get("location"), `/?token=${created.token}`);
+    assert.equal(response.headers.get("location"), `/?token=${created.token}&shareId=${hash}`);
+    const different = await (await second("/api/new/token", {
+      intent: "acquireToken", magnet: `magnet:?xt=urn:btih:${"b".repeat(40)}`, filename: "other.txt", filesize: "9",
+    })).json();
+    const wrongTarget = await second("/api/new/token", {
+      intent: "acquireMagnet", token: different.token, expectedShareId: hash,
+    });
+    assert.equal((await wrongTarget.json()).type, null);
+    const correctTarget = await second("/api/new/token", {
+      intent: "acquireMagnet", token: created.token, expectedShareId: hash,
+    });
+    assert.equal((await correctTarget.json()).fileId, hash);
     assert.equal((await second(`/files/${hash}/destroy`, {})).status, 405);
     assert.equal((await second("/api/restore", { undoId: hash, undoType: "file" })).status, 410);
     assert.equal((await (await first(`/api/files?shareId=${hash}`)).json()).share.id, hash);
@@ -159,7 +170,7 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
       assert.equal(received.fileId, fixture.id);
       assert.equal(received.token, fixture.token);
       response = await request(`/token/${fixture.token}`);
-      assert.equal(response.headers.get("location"), `/?token=${fixture.token}`);
+      assert.equal(response.headers.get("location"), `/?token=${fixture.token}&shareId=${fixture.id}`);
 
       response = await request("/api/new/token", { intent: "acquireToken", magnet: share.magnet });
       assert.equal(response.status, 200);
