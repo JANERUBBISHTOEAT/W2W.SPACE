@@ -164,13 +164,23 @@ test("a text lookup stays available after filtering and respects navigation to a
   await expect(page).toHaveURL(foundURL);
 
   const showResultWhileLeaving = await startLookup();
-  let loader;
-  await page.route(application.baseURL + other.path + ".data*", route => { loader = route; }, { times: 1 });
+  let releaseLoader, markLoaderStarted;
+  const pausedLoader = new Promise(resolve => { releaseLoader = resolve; });
+  const loaderStarted = new Promise(resolve => { markLoaderStarted = resolve; });
+  await page.route(application.baseURL + other.path + ".data*", async route => {
+    const response = await route.fetch();
+    markLoaderStarted();
+    await pausedLoader;
+    await route.fulfill({ response });
+  });
   await textLink(page, other).click();
-  await expect.poll(() => !!loader).toBe(true);
-  await showResultWhileLeaving();
-  await expect(open).toBeVisible();
-  await loader.continue();
+  await loaderStarted;
+  try {
+    await showResultWhileLeaving();
+    await expect(open).toBeVisible();
+  } finally {
+    releaseLoader();
+  }
   await expect(page).toHaveURL(application.baseURL + other.path);
   await editorReady(page);
   expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe("My other text");
