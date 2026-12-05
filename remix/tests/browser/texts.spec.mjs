@@ -139,9 +139,78 @@ test("Save and Ctrl+S keep one browser-local sidebar entry that survives ordinar
   } finally { await otherBrowser.close(); }
 });
 
-test("a failed Save does not create a sidebar record", async ({ page, application, redis }) => {
+test("the standalone editor keeps its contents only in the current view", async ({ page, context, application }) => {
+  const marker = "ephemeral-editor-sample-817";
+  const requests = [];
+  page.on("request", req => requests.push(req.url(), req.postData() || ""));
+  await page.addInitScript(() => {
+    window.editorStorageWrites = [];
+    for (const [prototype, names] of [[Storage.prototype, ["setItem"]], [IDBObjectStore.prototype, ["put", "add"]]]) {
+      for (const name of names) {
+        const original = prototype[name];
+        prototype[name] = function (...args) {
+          window.editorStorageWrites.push(JSON.stringify(args));
+          return original.apply(this, args);
+        };
+      }
+    }
+  });
+  await page.goto(application.baseURL + "/text-editor");
+  await editorReady(page);
+  await setContent(page, marker);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].focus());
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Control+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(marker);
+  await page.keyboard.press("Control+s");
+  await expect(page.getByRole("button", { name: /Save/ })).toHaveCount(0);
+  await expect(page.getByText(/saved successfully/i)).toHaveCount(0);
+  expect((await page.evaluate(() => window.editorStorageWrites)).join(" ")).not.toContain(marker);
+  await page.reload();
+  await editorReady(page);
+  expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).not.toContain(marker);
+  expect(requests.join(" ")).not.toContain(marker);
+  expect(application.diagnostics()).not.toContain(marker);
+});
+
+test("metadata-only saves retain a newer body and conflicting body saves retain both versions", async ({ page, context, application, redis }) => {
+  const text = await createText(page, application);
+  const key = `w2w:v2:share:text:${text.id}`;
+  const save = (tab) => tab.getByRole("button", { name: "Save", exact: true }).click();
+  const body = (tab) => tab.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue());
+  const stored = async () => JSON.parse(await redis.get(key));
+  await setContent(page, "First body");
+  await save(page);
+  await expect(textLink(page, text)).toContainText("First body");
+  const second = await context.newPage();
+  await second.goto(application.baseURL + text.path);
+  await editorReady(second);
+  await setContent(page, "New body from the first tab");
+  await save(page);
+  await expect.poll(async () => (await stored()).content).toBe("New body from the first tab");
+  await second.getByRole("textbox", { name: "Text filename" }).fill("New title from the second tab");
+  await save(second);
+  await expect.poll(stored).toMatchObject({ content: "New body from the first tab", title: "New title from the second tab" });
+  await expect.poll(() => body(second)).toBe("New body from the first tab");
+
+  await setContent(second, "Unsaved second tab edits");
+  await setContent(page, "Another confirmed save");
+  await save(page);
+  await expect.poll(async () => (await stored()).content).toBe("Another confirmed save");
+  await save(second);
+  await expect(second.getByRole("alert")).toContainText("Someone else saved a newer version");
+  expect(await body(second)).toBe("Unsaved second tab edits");
+  expect((await stored()).content).toBe("Another confirmed save");
+  await second.getByRole("button", { name: "Load latest body" }).click();
+  await expect.poll(() => body(second)).toBe("Another confirmed save");
+  await second.close();
+});
+
+test("an expired save keeps unsaved edits available for copying or publishing a new share", async ({ page, application, redis }) => {
   const text = await createText(page, application);
   await setContent(page, "# A text that expires before Save");
+  await page.getByRole("textbox", { name: "Text filename" }).fill("Offline draft");
   // Exercise the actual server's expiry failure, not a mocked action response.
   await redis.del(`w2w:v2:share:text:${text.id}`, `w2w:v2:token:${text.token}`);
   const response = page.waitForResponse(response => response.request().method() === "POST"
@@ -152,6 +221,20 @@ test("a failed Save does not create a sidebar record", async ({ page, applicatio
   await expect(page.getByRole("heading", { name: "Content Expired", exact: true })).toBeVisible();
   expect(await history(page)).toEqual([]);
   await expect(textLink(page, text)).toHaveCount(0);
+  expect(await redis.exists(`w2w:v2:share:text:${text.id}`)).toBe(0);
+  const unsaved = page.getByRole("textbox", { name: "Unsaved text" });
+  await expect(unsaved).toHaveValue("# A text that expires before Save");
+  await page.route("**/api/new/text", route => route.fulfill({ status: 503 }));
+  const publish = page.getByRole("button", { name: "Save as new share" });
+  await publish.click();
+  await expect(page.getByText(/Could not publish your edits/)).toBeVisible();
+  await expect(unsaved).toHaveValue("# A text that expires before Save");
+  await page.unroute("**/api/new/text");
+  await publish.click();
+  await expect(page).not.toHaveURL(application.baseURL + text.path);
+  await editorReady(page);
+  await expect(page.getByRole("textbox", { name: "Text filename" })).toHaveValue("Offline draft");
+  expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe("# A text that expires before Save");
   expect(await redis.exists(`w2w:v2:share:text:${text.id}`)).toBe(0);
 });
 

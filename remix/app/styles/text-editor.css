@@ -259,3 +259,16 @@ body:has(.transfer-status) #text-editor-container {
   #text-editor-header-right > .text-format-trigger { min-height: 44px; min-width: 0; }
   .text-format-option { min-height: 44px; }
 }
+
+.expired-edit-recovery {
+  max-width: 52rem;
+  margin: 1rem auto;
+  padding: 0 1rem;
+}
+.expired-edit-recovery textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: .75rem;
+}
+.expired-edit-recovery + .deleted-share { min-height: auto; }
