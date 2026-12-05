@@ -456,6 +456,56 @@ test.describe("responsive layout", () => {
   test.describe("touch viewports", () => {
     test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } });
 
+    test("history search keeps the editor and its unsaved body open", async ({ page, context, application }) => {
+      const { filePath, textPath } = await fixtures(context, application);
+      await page.goto(application.baseURL + textPath);
+      await editorReady(page);
+      const unsaved = "An edit kept only in this tab";
+      await page.evaluate(value => globalThis.monaco.editor.getEditors()[0].setValue(value), unsaved);
+      const requests = [];
+      page.on("request", req => {
+        const { pathname } = new URL(req.url());
+        if ((req.method() === "GET" && pathname.endsWith(".data")) || pathname === "/api/new/token") requests.push(pathname);
+      });
+      await page.locator("#mobile-search").click();
+      const search = page.getByRole("searchbox", { name: "Search files" });
+      await search.pressSequentially("Project");
+      await search.press("Enter");
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue("Project");
+      await expect(page).toHaveURL(application.baseURL + textPath);
+      await expect(page.locator(`#sidebar nav a[href="${filePath}"]`)).toBeVisible();
+      await expect(page.locator(`#sidebar nav a[href="${textPath}"]`)).toHaveCount(0);
+      await search.fill("123456");
+      await search.press("Escape");
+      await expect(page.locator("#sidebar")).toBeHidden();
+      expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe(unsaved);
+      expect(requests).toEqual([]);
+    });
+
+    test("home history filters follow the URL and browser Back and Forward", async ({ page, context, application }) => {
+      const { filePath, textPath } = await fixtures(context, application);
+      await page.goto(application.baseURL + "/?q=responsive");
+      await page.locator("#mobile-search").click();
+      const search = page.getByRole("searchbox", { name: "Search files" });
+      await expect(search).toHaveValue("responsive");
+      await expect(page.locator(`#sidebar nav a[href="${textPath}"]`)).toBeVisible();
+      await expect(page.locator(`#sidebar nav a[href="${filePath}"]`)).toHaveCount(0);
+      await page.locator("#sidebar > a").click();
+      await page.locator("#mobile-search").click();
+      await expect(search).toHaveValue("");
+      await search.pressSequentially("project");
+      await expect(page).toHaveURL(application.baseURL + "/?q=project");
+      await expect(page.locator(`#sidebar nav a[href="${filePath}"]`)).toBeVisible();
+      await page.goBack();
+      await expect(page).toHaveURL(application.baseURL + "/");
+      await expect(search).toHaveValue("");
+      await expect(page.locator("#sidebar nav li")).toHaveCount(2);
+      await page.goForward();
+      await expect(search).toHaveValue("project");
+      await expect(page.locator(`#sidebar nav a[href="${textPath}"]`)).toHaveCount(0);
+    });
+
     test("a tap receives short tokens without Return and coalesces six-digit auto-submit", async ({ page, context, application }) => {
       await localAssets(context, application);
       await page.setViewportSize({ width: 320, height: 568 });
