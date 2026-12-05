@@ -1,6 +1,6 @@
 import { readBoundedForm } from "~/utils/request-body.server";
 import { type ActionFunctionArgs } from "react-router";
-import { publishShare, resolveToken, ShareValidationError } from "~/utils/share.server";
+import { accessShare, publishShare, resolveToken, ShareValidationError } from "~/utils/share.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const form = await readBoundedForm(request);
@@ -17,10 +17,17 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     if (intent === "acquireMagnet") {
       const token = form.get("token");
       if (typeof token !== "string" || !/^\d{1,6}$/.test(token)) throw new ShareValidationError("A token of 1–6 digits is required");
-      const result = await resolveToken(token, true, true);
-      if (!result) return Response.json({ intent, type: null, magnet: null, token });
-      if (result.type === "text") return Response.json({ intent, type: "text", textId: result.share.id, magnet: null, token });
-      const { share } = result;
+      const expected = form.get("expectedShareId");
+      let share;
+      if (expected !== null) {
+        if (typeof expected !== "string" || !/^[0-9a-f]{40}$/.test(expected)) throw new ShareValidationError("Invalid file identifier");
+        share = await accessShare(expected, token);
+      } else {
+        const result = await resolveToken(token, true, true);
+        if (result?.type === "text") return Response.json({ intent, type: "text", textId: result.share.id, magnet: null, token });
+        share = result?.share;
+      }
+      if (!share) return Response.json({ intent, type: null, magnet: null, token });
       return Response.json({ intent, type: "file", share, shareId: share.id, fileId: share.id, token, magnet: share.magnet });
     }
     return Response.json({ error: "Unknown intent" }, { status: 400 });

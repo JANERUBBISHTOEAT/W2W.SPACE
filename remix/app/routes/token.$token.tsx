@@ -6,8 +6,8 @@ export const loader = async ({ params }: LoaderFunctionArgs) => {
   const result = await resolveToken(token, false, true);
   if (result?.type === "text") return redirect(`/texts/${result.share.id}`);
   if (result?.type === "file") {
-    // The home page resolves the token and starts receiving the shared file.
-    return redirect(`/?token=${encodeURIComponent(token)}`);
+    // Pin the file selected by this request in case the alias is recycled before hydration.
+    return redirect(`/?${new URLSearchParams({ token, shareId: result.share.id })}`);
   }
   return redirect("/?message=Invalid+Token");
 };
