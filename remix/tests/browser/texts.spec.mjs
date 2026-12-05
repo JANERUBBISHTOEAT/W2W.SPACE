@@ -437,3 +437,39 @@ test("save notifications do not stack and their body, close button and copy acti
   await copied.getByRole("button", { name: "Dismiss notification" }).click();
   await expect(copied).toHaveCount(0);
 });
+
+test("an already-started text backup restores only its local sidebar entry after another tab deletes it", async ({ page, context, application, redis }) => {
+  const text = await createText(page, application);
+  await setContent(page, "Writeback content");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
+  const B = await context.newPage();
+  await B.addInitScript(() => {
+    const open = indexedDB.open.bind(indexedDB);
+    let hooked = false;
+    IDBFactory.prototype.open = (...args) => {
+      const request = open(...args);
+      if (hooked || args[0] !== "w2w.share-backups.v1") return request;
+      hooked = true;
+      return new Proxy(request, {
+        get(target, key) { return Reflect.get(target, key, target); },
+        set(target, key, value) {
+          if (key === "onsuccess") target.onsuccess = () => { window.runWriteback = () => value.call(target); };
+          else target[key] = value;
+          return true;
+        },
+      });
+    };
+  });
+  await B.goto(application.baseURL + text.path);
+  await B.waitForFunction(() => typeof window.runWriteback === "function");
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page).toHaveURL(application.baseURL + "/");
+  await expect(textLink(B, text)).toHaveCount(0);
+  const key = `w2w:v2:share:text:${text.id}`;
+  expect(JSON.parse(await redis.get(key))).toMatchObject({ content: "Writeback content" });
+  await B.evaluate(() => window.runWriteback());
+  await expect(textLink(B, text)).toHaveCount(1);
+  expect((await history(B)).filter(entry => entry.id === text.id)).toHaveLength(1);
+  expect(JSON.parse(await redis.get(key))).toMatchObject({ content: "Writeback content" });
+});

@@ -17,7 +17,7 @@ const compiled = await build({
       build.onResolve({ filter: /^(react|sonner)$/ }, ({ path }) => ({ path, namespace: "boundary" }));
       build.onLoad({ filter: /.*/, namespace: "boundary" }, ({ path }) => ({
         contents: path === "react"
-          ? "export const useEffect = () => {}; export const useState = () => {};"
+          ? "export const useEffect = () => {}; export const useRef = () => ({}); export const useState = () => {};"
           : "export const toast = { error: (message) => globalThis.notifications.push(message) };",
       }));
     },
@@ -118,4 +118,19 @@ test("storage failure is visible and never reported as a saved record", () => {
   assert.throws(() => store.createLocalFile(), /could not save your file history/);
   assert.equal(notifications.length, 1);
   assert.equal(store.listLocalFiles().length, 0);
+});
+
+
+test("backup writeback restores only a missing entry and never overwrites current personal metadata", () => {
+  const { store } = browser();
+  const saved = store.rememberShare(share, "receive");
+  const other = store.createLocalFile({ displayName: "another-file.txt", notes: "unrelated" });
+  store.removeLocalFile(saved.id);
+  assert.equal(store.keepBackedUpFileInList(saved).id, saved.id);
+  assert.equal(store.getLocalFile(other.id).notes, "unrelated");
+  store.putLocalFile({ ...saved, displayName: "recent rename", notes: "recent notes", favorite: true });
+  assert.equal(store.keepBackedUpFileInList(saved).displayName, "recent rename");
+  assert.equal(store.getLocalFile(share.id).notes, "recent notes");
+  assert.equal(store.getLocalFile(share.id).favorite, true);
+  assert.equal(store.listLocalFiles().length, 2);
 });

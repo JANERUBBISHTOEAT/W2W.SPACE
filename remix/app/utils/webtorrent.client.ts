@@ -2,7 +2,7 @@ import { toast } from "sonner";
 import { prettyBytes } from "./functions";
 import { createTransferState } from "./transfer-state";
 import { normalizeInfoHash } from "./infohash";
-import { getLocalFile } from "./files.local";
+import { getLocalFile, keepBackedUpFileInList } from "./files.local";
 import { saveBackup, type FileBackup } from "./share-backups";
 
 // @types/webtorrent describes the pre-v2 callback API. Keep the current browser
@@ -127,16 +127,17 @@ export async function seedFile(file: File | File[], name?: string): Promise<Brow
 const copying = new WeakMap<BrowserTorrent, Promise<void>>();
 const downloadBlobs = new WeakMap<BrowserTorrentFile, Blob>();
 export async function rememberTorrentBackup(torrent: BrowserTorrent) {
-  if (!torrent.done || !getLocalFile(torrent.infoHash) || !torrent.files.length) return;
+  if (!torrent.done || !torrent.files.length) return;
+  const snapshot = getLocalFile(torrent.infoHash);
   let operation = copying.get(torrent);
   if (!operation) {
+    if (!snapshot) return;
     operation = (async () => {
       const entries: FileBackup["entries"] = [];
       for (const file of torrent.files) entries.push({ name: file.name, path: file.path, blob: downloadBlobs.get(file) ?? await file.blob() });
-      if (getLocalFile(torrent.infoHash)) {
-        await saveBackup("file", torrent.infoHash, { name: torrent.name, entries });
-        torrent.files.forEach(file => downloadBlobs.delete(file));
-      }
+      await saveBackup("file", torrent.infoHash, { name: torrent.name, entries });
+      keepBackedUpFileInList(snapshot);
+      torrent.files.forEach(file => downloadBlobs.delete(file));
     })();
     copying.set(torrent, operation);
     void operation.catch(() => { copying.delete(torrent); });

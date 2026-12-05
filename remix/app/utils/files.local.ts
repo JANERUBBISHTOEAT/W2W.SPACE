@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 export interface PublicShare {
@@ -65,6 +65,12 @@ export function putLocalFile(file: LocalFile): LocalFile {
   else files[index] = file;
   writeFiles(files);
   return file;
+}
+
+// Restore the single entry captured before a backup started. If another tab
+// already has it, preserve the latest name, notes, favorite and availability.
+export function keepBackedUpFileInList(snapshot: LocalFile) {
+  return getLocalFile(snapshot.shareId || snapshot.id) ?? putLocalFile(snapshot);
 }
 
 export function createLocalFile(values: Partial<LocalFile> = {}): LocalFile {
@@ -136,6 +142,21 @@ export function useLocalFile(id: string) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [expiredId, setExpiredId] = useState<string>();
+  const mountedEntry = useRef<{ id: string; observed: boolean; present: boolean }>();
+  const hasEntry = Boolean(file);
+  const [recheck, setRecheck] = useState(0);
+  useEffect(() => {
+    const previous = mountedEntry.current;
+    if (!previous || previous.id !== id) {
+      mountedEntry.current = { id, observed: hasEntry, present: hasEntry };
+      return;
+    }
+    // An already-open tab must check the share again after a deleted local
+    // entry comes back, but removing it must not itself reopen a live share.
+    if (hasEntry && previous.observed && !previous.present) setRecheck(value => value + 1);
+    previous.observed ||= hasEntry;
+    previous.present = hasEntry;
+  }, [id, hasEntry]);
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -159,7 +180,7 @@ export function useLocalFile(id: string) {
         if (!local || getLocalFile(local.id)) rememberShare(result.share, local?.direction, local?.id);
       }
       else if (response.status === 404 || response.status === 410) {
-        const current = local && getLocalFile(local.id);
+        const current = getLocalFile(id);
         if (current) putLocalFile({ ...current, status: "expired" });
         else {
           setExpiredId(id);
@@ -170,6 +191,6 @@ export function useLocalFile(id: string) {
       if (!cancelled) setError("Could not load this share. Please try again.");
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [id]);
+  }, [id, recheck]);
   return { file, loading, error, expired: expiredId === id };
 }

@@ -21,7 +21,7 @@ import { getTextTitle } from "~/utils/text-title";
 import { ShareValidationError } from "~/utils/share.server";
 import { isTextLanguage, textLanguages, type TextLanguage } from "~/utils/text-language";
 import { deleteBackup, getBackup, saveBackup, useBackupAvailability } from "~/utils/share-backups";
-import { forgetText, rememberText, setTextAvailability, useLocalTexts, type TextSummary } from "~/utils/texts.local";
+import { forgetText, getLocalText, rememberText, setTextAvailability, useLocalTexts, type TextSummary } from "~/utils/texts.local";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
   const textId = params.textId || "";
@@ -132,9 +132,11 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
   const title = editedTitle ?? getTextTitle(text);
   useEffect(() => {
     if (text.draft) return;
-    try { rememberText({ id: text.id, title: getTextTitle(text), token: text.token, lastAccessedAt: text.lastAccessedAt }); }
+    const summary = { id: text.id, title: getTextTitle(text), token: text.token, lastAccessedAt: text.lastAccessedAt };
+    try { rememberText(summary); }
     catch { return; }
     void saveBackup("text", text.id, { content: text.content, title: text.title, language: text.language })
+      .then(() => { if (!getLocalText(text.id)) rememberText(summary); })
       .catch(() => toast.error("Could not back up this text in this browser."));
   }, [text]);
   useEffect(() => {

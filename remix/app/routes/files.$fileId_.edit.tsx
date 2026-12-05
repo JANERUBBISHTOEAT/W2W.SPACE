@@ -10,7 +10,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { fileIconMap, FIELD_MAX_SIZE } from "~/utils/constants";
-import { getLocalFile, putLocalFile, rememberShare, removeLocalFile, takePastedFile, useLocalFile } from "~/utils/files.local";
+import { getLocalFile, keepBackedUpFileInList, putLocalFile, rememberShare, removeLocalFile, takePastedFile, useLocalFile } from "~/utils/files.local";
 import type { LocalFile, PublicShare } from "~/utils/files.local";
 import { seedFile } from "~/utils/webtorrent.client";
 import type { BrowserTorrent } from "~/utils/webtorrent.client";
@@ -80,9 +80,12 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
           putLocalFile({ ...current, displayName: nameRef.current, notes: notesRef.current });
         }
         const localFile = rememberShare(result.share, "seed", savedFile.id);
-        try { await saveBackup("file", result.share.id, {
-          name: selectedFile.name, entries: [{ name: selectedFile.name, blob: selectedFile }],
-        }); } catch { toast.error("The file was shared, but this browser could not save a backup."); }
+        try {
+          await saveBackup("file", result.share.id, {
+            name: selectedFile.name, entries: [{ name: selectedFile.name, blob: selectedFile }],
+          });
+          keepBackedUpFileInList(localFile);
+        } catch { toast.error("The file was shared, but this browser could not save a backup."); }
         if (mountedRef.current) navigate(`/files/${localFile.shareId || localFile.id}/?message=File+saved`);
       }
       return result.token;
