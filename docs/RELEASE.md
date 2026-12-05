@@ -276,8 +276,10 @@ HTTPS and expected user behavior manually before closing rollback. Keep
 Redis/proxy unchanged and preserve new user data; rollback never restores an
 older database automatically.
 
-If an explicit rollback fails after it starts changing the app/default image,
-the script attempts to restore the actual pre-rollback image and its default.
+A stopped or missing app can be recreated from the release record. If that
+attempt fails, the failed record and selected image are available for inspection.
+When an app was running before rollback, the script also attempts to restore its
+actual image and default if the rollback fails after changes have begun.
 It still exits unsuccessfully and records `rollback-failed-restored` only when
 that recovery verifies. If recovery also fails, retain the record and inspect
 both selections before another coordinated operation.

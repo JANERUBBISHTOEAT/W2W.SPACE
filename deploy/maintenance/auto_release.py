@@ -149,6 +149,7 @@ class AutoRelease:
                 "default_image": self.compose_image()}
 
     def reject_pending(self):
+        restored_operations = set()
         for attempt in self.state_root.glob("auto-release-*"):
             require(not attempt.is_symlink() and attempt.is_dir(), "Unexpected automatic release transaction path")
             state = attempt / "state.json"
@@ -161,14 +162,17 @@ class AutoRelease:
                     isinstance(data.get("host"), str), "An automatic release journal has an invalid identity")
             if data.get("compose_directory") == str(self.tool.work) and data.get("host") == self.args.host:
                 require(data.get("phase") in TERMINAL, "An unfinished automatic release needs manual recovery")
+                if data["phase"] == "enable-failed-restored" and data.get("maintenance_record") == str(self.tool.record):
+                    restored_operations.add(data["operation_token"])
         require(not self.tool.hook.exists() and not self.tool.hook.is_symlink() and self.tool.anchor() is None,
                 "Existing maintenance must not be taken over by an automatic release")
         if self.tool.state.exists():
             require(self.tool.record.is_file() and not self.tool.record.is_symlink(), "Existing maintenance state needs manual inspection")
             record = json.loads(self.tool.record.read_text())
             self.tool.owned(record, check_operation=False)
-            require(record.get("phase") in ("disabled", "enable-failed-restored"),
+            require(self.tool.can_archive(record, restored_operations),
                     "Active or incomplete maintenance state cannot be taken over")
+        return restored_operations
 
     def owned_maintenance(self):
         require(self.tool.record.is_file() and not self.tool.record.is_symlink(), "Owned maintenance recovery record is unavailable")
@@ -330,7 +334,7 @@ class AutoRelease:
         self.args.operation_token = token
         self.tool = (self.factory or Maintenance)(self.args)
         self.tool.preflight()
-        self.reject_pending()
+        restored_operations = self.reject_pending()
         self.previous = self.snapshot()
         require(self.tool.app_health(self.previous["revision"]), "The previous application's internal version is not healthy")
         self.check_cancel()
@@ -345,7 +349,7 @@ class AutoRelease:
                             "maintenance_record": str(self.tool.record)})
         self.journal("maintenance-enabling")
         try:
-            self.tool.enable()
+            self.tool.enable(restored_operations)
         except Exception:
             self.check_cancel()
             if self.previous_healthy(unchanged_default=True) and not self.tool.hook.exists() and self.tool.anchor() is None:
