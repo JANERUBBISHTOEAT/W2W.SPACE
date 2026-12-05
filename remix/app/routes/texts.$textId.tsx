@@ -22,7 +22,7 @@ import { getTextTitle } from "~/utils/text-title";
 import { readTextSaveForm } from "~/utils/request-body.server";
 import { ShareConflictError, ShareValidationError } from "~/utils/share.server";
 import { isTextLanguage, textLanguages, type TextLanguage } from "~/utils/text-language";
-import { deleteBackup, getBackup, saveTextBackup, useBackupAvailability, type TextBackup } from "~/utils/share-backups";
+import { deleteBackup, getBackup, moveRestoredTextBackup, saveTextBackup, useBackupAvailability, type TextBackup } from "~/utils/share-backups";
 import { forgetText, getLocalText, rememberText, setTextAvailability, useLocalTexts, type TextSummary } from "~/utils/texts.local";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
@@ -151,12 +151,16 @@ function ExpiredText({ textId }: { textId: string }) {
       if (!copy) throw new Error("No local copy in this browser.");
       const restored = await publishCopy(copy);
       try {
-        // The new share starts its own revision history. Retain the source
-        // backup until the new document has both a backup and a history entry.
-        await saveTextBackup(restored.id, copy, restored.revision ?? 0);
-        rememberText(restored);
-        await deleteBackup("text", textId);
-        forgetText(textId);
+        const moved = await moveRestoredTextBackup(textId, restored.id, copy, restored.revision ?? 0, () => {
+          rememberText(restored);
+          forgetText(textId);
+        });
+        if (!moved) {
+          toast.info("The new share was published. Your local copy was removed while restoring.", {
+            action: { label: "Open new share", onClick: () => navigate(`/texts/${restored.id}`) },
+          });
+          return;
+        }
         toast.success("Text restored with a new share link.");
       } catch {
         toast.warning("Text restored. Browser storage could not finish updating your local copies.");

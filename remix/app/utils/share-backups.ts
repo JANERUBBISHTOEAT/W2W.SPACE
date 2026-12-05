@@ -98,14 +98,41 @@ export async function getBackup<K extends Kind>(kind: K, id: string): Promise<Ba
   });
   return copy;
 }
-export async function deleteBackup(kind: Kind, id: string) {
+
+function removeTextBackup(store: IDBObjectStore, id: string) {
+  store.delete(textCopyKey(id));
+  store.delete(textRevisionKey(id));
+  return store.delete(`text:${id}`);
+}
+
+export async function moveRestoredTextBackup(sourceId: string, restoredId: string, copy: TextBackup, revision: number, updateHistory: () => void) {
+  let moved = false;
   await transaction("readwrite", store => {
-    if (kind === "text") {
-      store.delete(textCopyKey(id));
-      store.delete(textRevisionKey(id));
-    }
-    return store.delete(`${kind}:${id}`);
+    // A deletion in another tab and this handoff share the same IndexedDB write queue.
+    const current = store.getKey(textCopyKey(sourceId));
+    const legacy = store.getKey(`text:${sourceId}`);
+    legacy.onsuccess = () => {
+      if (current.result === undefined && legacy.result === undefined) return;
+      store.put({ ...copy, revision }, textCopyKey(restoredId));
+      const saved = store.put(revision, textRevisionKey(restoredId));
+      saved.onsuccess = () => {
+        try { updateHistory(); }
+        catch { store.transaction.abort(); return; }
+        removeTextBackup(store, sourceId);
+        moved = true;
+      };
+    };
+    return legacy;
   });
+  if (moved) {
+    notifyTextBackup(sourceId);
+    notifyTextBackup(restoredId);
+  }
+  return moved;
+}
+
+export async function deleteBackup(kind: Kind, id: string) {
+  await transaction("readwrite", store => kind === "text" ? removeTextBackup(store, id) : store.delete(`file:${id}`));
   if (kind === "text") notifyTextBackup(id);
 }
 /** Undo must not replace a backup that another tab has already recreated. */
