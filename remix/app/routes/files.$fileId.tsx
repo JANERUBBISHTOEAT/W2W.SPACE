@@ -135,7 +135,7 @@ export default function File() {
       const message = outcome === "storage-full"
         ? "File restored and seeding. The original browser backup was kept."
         : "File restored and seeding. Keep this tab open.";
-      if (showRestored(`/files/${share.id}`, message)) refresh();
+      if (showRestored(`/files/${share.id}`, message, outcome === "storage-full" ? "warning" : "success")) refresh();
     } : undefined}
   />;
   if (!personalFile && expired) return <DeletedShare />;
