@@ -23,7 +23,8 @@ registry digest from the successful build job. It then uses the deployment key t
 release that digest through the automatic maintenance window, backup and health
 checks. Immediately before sending the release, Actions queries the current `main`
 commit. A superseded run skips deployment, and a failed lookup stops the run.
-The production concurrency group covers both jobs. Merging into `main`
+The production concurrency group covers both jobs and retains up to 100 pending
+runs. A retry using this workflow joins the queue behind pending releases. Merging into `main`
 authorizes an automatic production release.
 Pull requests targeting `main` run the application validation and shell syntax
 checks without deployment credentials; they never publish or change the server.

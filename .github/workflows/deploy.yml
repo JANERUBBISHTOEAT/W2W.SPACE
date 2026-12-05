@@ -14,6 +14,7 @@ permissions:
 concurrency:
   group: ${{ github.ref == 'refs/heads/main' && 'w2w-production' || format('w2w-validation-{0}', github.run_id) }}
   cancel-in-progress: false
+  queue: max
 
 env:
   W2W_IMAGE_REPOSITORY: ${{ vars.W2W_IMAGE_REPOSITORY || 'zheyuanwei/w2w' }}
