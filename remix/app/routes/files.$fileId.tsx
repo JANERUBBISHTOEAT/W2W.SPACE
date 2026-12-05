@@ -11,14 +11,34 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
 import { fileIconMap } from "~/utils/constants";
-import { keepBackedUpFileInList, updateFileDetails, rememberShare, removeLocalFile, useLocalFile, type PublicShare, type LocalFile } from "~/utils/files.local";
+import { getLocalFile, keepBackedUpFileInList, updateFileDetails, rememberShare, removeLocalFile, useLocalFile, type PublicShare, type LocalFile } from "~/utils/files.local";
 import { prettyBytes } from "~/utils/functions";
-import { deleteBackup, getBackup, restoreFileBackupIfMissing, saveBackup, useBackupAvailability } from "~/utils/share-backups";
+import { deleteBackup, getBackup, restoreFileBackupIfMissing, saveBackup, takeFileBackup, useBackupAvailability } from "~/utils/share-backups";
 import { forgetReceivedFile, receiveFile, seedFile } from "~/utils/webtorrent.client";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
   return data({ fileId: params.fileId || "" });
 };
+
+async function removeBrowserCopy(entry: LocalFile) {
+  if (!entry.shareId) {
+    removeLocalFile(entry.id);
+    return;
+  }
+  const shareId = entry.shareId;
+  await forgetReceivedFile(shareId);
+  let removed = false;
+  try {
+    return await takeFileBackup(shareId, () => {
+      if (getLocalFile(shareId)?.id !== entry.id) throw new Error("The browser record changed.");
+      removeLocalFile(entry.id);
+      removed = true;
+    });
+  } catch (error) {
+    if (removed && !getLocalFile(shareId)) putLocalFile(entry);
+    throw error;
+  }
+}
 
 export default function File() {
   const location = useLocation();
@@ -68,10 +88,7 @@ export default function File() {
   };
   const removeFromList = async (entry: LocalFile) => {
     try {
-      if (entry.shareId) await forgetReceivedFile(entry.shareId);
-      const copy = entry.shareId ? await getBackup("file", entry.shareId) : undefined;
-      if (entry.shareId) await deleteBackup("file", entry.shareId);
-      removeLocalFile(entry.id);
+      const copy = await removeBrowserCopy(entry);
       navigate("/");
       toast.success("Removed from your list.", {
         action: { label: "Undo", onClick: async () => {
@@ -91,11 +108,7 @@ export default function File() {
     itemName={personalFile.displayName}
     availability={availability}
     onRemove={async () => {
-      if (backupId) {
-        await forgetReceivedFile(backupId);
-        await deleteBackup("file", backupId);
-      }
-      removeLocalFile(personalFile.id);
+      await removeBrowserCopy(personalFile);
       navigate("/");
       toast.success("Removed from your list and this browser.");
     }}

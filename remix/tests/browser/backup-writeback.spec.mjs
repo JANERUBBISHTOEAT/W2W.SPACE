@@ -4,7 +4,7 @@ import Redis from "ioredis";
 import { fileURLToPath } from "node:url";
 import { startApplication } from "../helpers.mjs";
 
-for (const expire of [false, true]) test(`late backup restores only its side entry without publishing (${expire ? "expired" : "live"} share)`, async ({ page, context }, testInfo) => {
+for (const expire of [false, true]) test(`deletion in another tab invalidates a pending receive backup without publishing (${expire ? "expired" : "live"} share)`, async ({ page, context }) => {
   const app = await startApplication();
   const redis = new Redis({ ...app.redis, lazyConnect: true });
   try {
@@ -34,8 +34,9 @@ for (const expire of [false, true]) test(`late backup restores only its side ent
     await B.evaluate(({ hash, filename }) => {
       window.lateBackup = window.fixtureTorrent.rememberTorrentBackup({
         done: true, infoHash: hash, name: filename,
-        files: [{ name: filename, blob: () => new Promise(resolve => {
-          window.finishLateBackup = () => resolve(new Blob(["late content"]));
+        files: [{ name: filename, stream: () => new ReadableStream({
+          start(controller) { window.finishLateBackup = () => controller.close(); },
+          cancel() { window.finishLateBackup = () => {}; },
         }) }],
       });
     }, { hash, filename });
@@ -56,17 +57,18 @@ for (const expire of [false, true]) test(`late backup restores only its side ent
     });
     await B.evaluate(async () => { window.finishLateBackup(); await window.lateBackup; });
     const rows = await B.evaluate(() => JSON.parse(localStorage.getItem("w2w.files.v1")));
-    expect(rows).toHaveLength(2);
-    expect(rows.find(row => row.id === "other-entry")).toMatchObject({ displayName: "untouched.txt", notes: "preserve", favorite: true });
-    expect(rows.filter(row => row.shareId === hash)).toHaveLength(1);
-    if (expire) {
-      await expect(B.getByRole("heading", { name: "Content Expired" })).toBeVisible();
-      await expect(B.getByRole("button", { name: "Restore and share" })).toBeEnabled();
-      await B.screenshot({ path: testInfo.outputPath("expired-writeback.png") });
-    } else {
-      await expect(B.getByRole("heading", { name: filename })).toBeVisible();
-      await expect(B.getByText("#" + published.share.token, { exact: true })).toBeVisible();
-    }
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: "other-entry", displayName: "untouched.txt", notes: "preserve", favorite: true });
+    await expect(B.getByText("This file is not in this browser.")).toBeVisible();
+    expect(await B.evaluate(id => new Promise((resolve, reject) => {
+      const open = indexedDB.open("w2w.share-backups.v1");
+      open.onsuccess = () => {
+        const request = open.result.transaction("copies").objectStore("copies").get(`file:${id}`);
+        request.onsuccess = () => { open.result.close(); resolve(request.result === undefined); };
+        request.onerror = () => reject(request.error);
+      };
+      open.onerror = () => reject(open.error);
+    }), hash)).toBe(true);
     expect(await redis.exists(shareKey)).toBe(expire ? 0 : 1);
     expect(unexpectedPublish).toBe(0);
   } finally {
