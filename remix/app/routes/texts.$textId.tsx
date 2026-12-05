@@ -327,7 +327,7 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
 
   return (
     <div id="text-editor-container">
-      {conflict && <section role="alert">
+      {conflict && <section role="alert" aria-label="Text save conflict">
         <p>Someone else saved a newer version. Copy your edits before loading their text.</p>
         <button type="button" disabled={busy} onClick={() => {
           setBodyEdit(null);
