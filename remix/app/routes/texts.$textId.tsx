@@ -130,7 +130,8 @@ function RecoverEdits({ copy }: { copy: TextBackup }) {
 function ExpiredText({ textId }: { textId: string }) {
   const navigate = useNavigate();
   const saved = useLocalTexts().find(({ id }) => id === textId);
-  const availability = useBackupAvailability("text", saved?.id);
+  const availability = useBackupAvailability("text", textId);
+  const hasLocalCopyOrHistory = !!saved || availability === "available";
   useEffect(() => {
     if (textId) try { setTextAvailability([textId], [textId]); } catch { /* The expiry page still works. */ }
   }, [textId]);
@@ -138,13 +139,13 @@ function ExpiredText({ textId }: { textId: string }) {
     itemName={saved?.title}
     key={textId}
     availability={availability}
-    onRemove={saved ? async () => {
+    onRemove={hasLocalCopyOrHistory ? async () => {
       await deleteBackup("text", textId);
       forgetText(textId);
       navigate("/");
       toast.success("Removed from your list and this browser.");
     } : undefined}
-    onRestore={saved ? async () => {
+    onRestore={hasLocalCopyOrHistory ? async () => {
       const copy = await getBackup("text", textId);
       if (!copy) throw new Error("No local copy in this browser.");
       const restored = await publishCopy(copy);
