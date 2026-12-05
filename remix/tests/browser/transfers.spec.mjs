@@ -213,6 +213,98 @@ async function localFileCopy(page, id) {
   }), id);
 }
 
+async function rememberTestText(page, baseURL) {
+  const created = await page.request.post(baseURL + "/api/new/text", {
+    data: { intent: "restore", content: "A saved text for editing" },
+  });
+  expect(created.status()).toBe(201);
+  const path = "/texts/" + (await created.json()).id;
+  await page.goto(baseURL + path);
+  await expect(page.locator(`#sidebar nav a[href="${path}"]`)).toBeVisible();
+  return path;
+}
+
+test("saving file notes finishes without replacing a pending navigation to a text", async ({ page, application }) => {
+  const textPath = await rememberTestText(page, application.baseURL);
+  await page.goto(application.baseURL + "/new");
+  await page.getByRole("button", { name: /New File/ }).click();
+  const notes = "Keep these edits while I open the text.";
+  await page.getByRole("textbox", { name: "Notes" }).fill(notes);
+  await page.evaluate(() => new Promise(locked => {
+    void navigator.locks.request("w2w.files.v1", () => new Promise(release => {
+      window.releaseFileSave = release;
+      locked();
+    }));
+  }));
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  let textLoader;
+  await page.route(application.baseURL + textPath + ".data*", route => { textLoader = route; }, { times: 1 });
+  await page.locator(`#sidebar nav a[href="${textPath}"]`).click();
+  await expect.poll(() => !!textLoader).toBe(true);
+  await page.evaluate(() => window.releaseFileSave());
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("w2w.files.v1"))[0]?.notes)).toBe(notes);
+  await textLoader.continue();
+  await expect(page).toHaveURL(application.baseURL + textPath);
+  await expect(page.getByRole("textbox", { name: "Text filename" })).toBeVisible();
+});
+
+test("Undo from Home restores the file without taking over a text edited in the meantime", async ({ browser, application }) => {
+  test.setTimeout(90000);
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  try {
+    const page = await sender.context.newPage();
+    const textPath = await rememberTestText(page, application.baseURL);
+    await page.goto(application.baseURL + "/new");
+    await page.getByRole("button", { name: /New File/ }).click();
+    await page.locator("#fileInput").setInputFiles({ name: "undo.txt", mimeType: "text/plain", buffer: Buffer.from("my copy") });
+    await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
+    const filePath = new URL(page.url()).pathname.replace(/\/$/, "");
+    const id = filePath.split("/")[2];
+    const remove = async () => {
+      await page.getByRole("button", { name: "Delete", exact: true }).click();
+      await page.getByRole("button", { name: "Yes, delete it!" }).click();
+      await expect(page).toHaveURL(application.baseURL + "/");
+    };
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await remove();
+    await undo.click();
+    await expect(page).toHaveURL(application.baseURL + filePath);
+    expect(await localFileCopy(page, id)).toBe("my copy");
+    await expect(undo).toHaveCount(0);
+    await remove();
+    await page.evaluate(() => {
+      // Hold Undo's database open until the user has started editing elsewhere.
+      const open = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function (...args) {
+        const request = open.apply(this, args);
+        if (args[0] === "w2w.share-backups.v1") {
+          IDBFactory.prototype.open = open;
+          request.addEventListener("success", event => {
+            event.stopImmediatePropagation();
+            window.finishFileUndo = () => request.dispatchEvent(new Event("success"));
+          }, { once: true });
+        }
+        return request;
+      };
+    });
+    await undo.click();
+    await page.waitForFunction(() => typeof window.finishFileUndo === "function");
+    await page.locator(`#sidebar nav a[href="${textPath}"]`).click();
+    await page.waitForFunction(() => globalThis.monaco?.editor?.getEditors().length === 1);
+    const unsaved = "Unpublished edits must stay in my editor";
+    await page.evaluate(value => globalThis.monaco.editor.getEditors()[0].setValue(value), unsaved);
+    await page.evaluate(() => window.finishFileUndo());
+    await expect(page.locator(`#sidebar nav a[href="${filePath}"]`)).toBeVisible();
+    expect(await localFileCopy(page, id)).toBe("my copy");
+    await expect(page).toHaveURL(application.baseURL + textPath);
+    expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe(unsaved);
+  } finally {
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
 for (const fullHistory of [false, true]) test(`an expired sent file can be restored and removed (history full: ${fullHistory})`, async ({ browser, application }, testInfo) => {
   const tracker = await startTracker();
   const sender = await localPeerContext(browser, application, tracker);

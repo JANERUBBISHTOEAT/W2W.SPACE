@@ -143,6 +143,49 @@ test("a rerun cannot replace a pending main release in the workflow queue", asyn
 
 const platform = { skip: process.platform === "win32" ? "The server release script requires Linux Bash/flock/Python" : false };
 
+test("the build checks main before checkout and gates image operations and deployment", platform, async (t) => {
+  const workflow = await readFile(new URL("../../.github/workflows/deploy.yml", import.meta.url), "utf8");
+  const [build, deploy] = workflow.split("\n  build:\n")[1].split("\n  deploy:\n");
+  const [job, check, ...imageSteps] = build.split(/^ {6}- /m);
+  assert.match(job, /current_main: \$\{\{ steps\.main\.outputs\.current \}\}/);
+  assert.match(check, /id: main\n +if: github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'\n/);
+  assert.match(imageSteps[0], /^uses: actions\/checkout@/);
+  assert.match(imageSteps[0], /if: &build_image github\.event_name == 'pull_request' \|\| steps\.main\.outputs\.current == 'true'\n/);
+  for (const step of imageSteps.slice(1)) {
+    if (step.includes("docker/login-action") || step.includes("id: publish")) {
+      assert.match(step, /if: steps\.main\.outputs\.current == 'true'\n/);
+    } else {
+      assert.match(step, /if: \*build_image\n/);
+    }
+  }
+  assert.match(deploy, /if: .*needs\.build\.outputs\.current_main == 'true'\n +needs: build\n/);
+
+  const directory = await mkdtemp(join(tmpdir(), "w2w-queue-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const output = join(directory, "outputs");
+  const gh = `gh() {
+    [[ "$#" == 4 && "$1" == api && "$2" == repos/example/w2w/git/ref/heads/main && "$3" == --jq && "$4" == .object.sha ]] || return 70
+    echo "$TEST_MAIN_SHA"
+    return "$TEST_API_STATUS"
+  }`;
+  const shell = check.split("        run: |\n")[1];
+  for (const [head, apiStatus, exitCode, expectedOutput] of [
+    [revision, 0, 0, "current=true\n"],
+    [previousRevision, 0, 0, ""],
+    ["invalid", 0, 1, ""],
+    [revision, 23, 23, ""],
+  ]) {
+    await writeFile(output, "");
+    const command = execute("bash", ["-c", `${gh}\n${shell}`], { env: {
+      ...process.env, GITHUB_REPOSITORY: "example/w2w", GITHUB_SHA: revision, GITHUB_OUTPUT: output,
+      TEST_MAIN_SHA: head, TEST_API_STATUS: String(apiStatus),
+    } });
+    if (exitCode) await assert.rejects(command, { code: exitCode });
+    else await command;
+    assert.equal(await readFile(output, "utf8"), expectedOutput);
+  }
+});
+
 test("release persists its verified image, and rollback persists the actual prior runtime despite a stale default", platform, async (t) => {
   const app = await fixture(t);
   const metadata = await stat(join(app.composeDirectory, ".env"));

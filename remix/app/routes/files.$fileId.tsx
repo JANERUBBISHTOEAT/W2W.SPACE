@@ -14,6 +14,7 @@ import { fileIconMap } from "~/utils/constants";
 import { copyFileToken, currentFileShare, getLocalFile, keepBackedUpFileInList, updateFileDetails, rememberShare, removeLocalFile, useLocalFile, withFileHistoryLock, type PublicShare, type LocalFile } from "~/utils/files.local";
 import { prettyBytes } from "~/utils/functions";
 import { useRestoredShare } from "~/utils/use-restored-share";
+import { usePageNavigation } from "~/utils/use-page-navigation";
 import { deleteRetiredFileBackup, filesFromBackup, getBackup, restoreFileBackupIfMissing, takeFileBackup, useBackupAvailability } from "~/utils/share-backups";
 import { forgetReceivedFile, receiveFile, seedFile } from "~/utils/webtorrent.client";
 
@@ -47,7 +48,8 @@ async function removeBrowserCopy(entry: LocalFile) {
 export default function File() {
   const location = useLocation();
   const navigate = useNavigate();
-  const showRestored = useRestoredShare();
+  const beginRestore = useRestoredShare();
+  const capturePage = usePageNavigation();
   const shownMessageKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const search = new URLSearchParams(location.search);
@@ -62,16 +64,17 @@ export default function File() {
 
   const { fileId } = useLoaderData<typeof loader>();
   const { file: personalFile, publicShare, verifiedShare, loading, error, expired, refresh } = useLocalFile(fileId);
-  const removeFromList = async (entry: LocalFile) => {
+  const removeFromList = async (entry: LocalFile, isCurrentPage: () => boolean) => {
     try {
       const copy = await removeBrowserCopy(entry);
-      navigate("/");
+      if (isCurrentPage()) navigate("/");
       toast.success("Removed from your list.", {
         action: { label: "Undo", onClick: async () => {
+          const isOnList = capturePage("/");
           try {
             if (entry.shareId && copy) await restoreFileBackupIfMissing(entry.shareId, copy);
             const restored = keepBackedUpFileInList(entry);
-            navigate(`/files/${restored.shareId || restored.id}`);
+            if (isOnList()) navigate(`/files/${restored.shareId || restored.id}`);
           } catch { toast.error("Could not restore the browser record."); }
         } },
       });
@@ -85,11 +88,13 @@ export default function File() {
     itemName={personalFile.displayName}
     availability={availability}
     onRemove={async () => {
+      const isCurrentPage = capturePage();
       await removeBrowserCopy(personalFile);
-      navigate("/");
+      if (isCurrentPage()) navigate("/");
       toast.success("Removed from your list and this browser.");
     }}
     onRestore={backupId ? async () => {
+      const showRestored = beginRestore();
       const copy = await getBackup("file", backupId);
       if (!copy?.entries.length) throw new Error("No local copy in this browser.");
       const files = filesFromBackup(copy);
@@ -192,10 +197,11 @@ export default function File() {
               method="post"
               onSubmit={(event) => {
                 event.preventDefault();
+                const isCurrentPage = capturePage();
                 toast.warning("Remove this record from this browser? The share stays available.", {
                   action: {
                     label: "Yes, delete it!",
-                    onClick: () => removeFromList(personalFile),
+                    onClick: () => removeFromList(personalFile, isCurrentPage),
                   },
                   cancel: { label: "Cancel", onClick: () => {} },
                 });

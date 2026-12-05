@@ -48,6 +48,14 @@ async function setContent(page, content) {
   await expect.poll(() => page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe(content);
 }
 
+async function editAnotherDraft(page, content) {
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("button", { name: /New Text/ }).click();
+  await editorReady(page);
+  await setContent(page, content);
+  return page.url();
+}
+
 async function openShareAfterEditingElsewhere(page, publish) {
   let release;
   const paused = new Promise(resolve => { release = resolve; });
@@ -63,11 +71,7 @@ async function openShareAfterEditingElsewhere(page, publish) {
   try {
     await publish.click();
     await expect.poll(() => published?.id).toBeTruthy();
-    await page.getByRole("button", { name: "New", exact: true }).click();
-    await page.getByRole("button", { name: /New Text/ }).click();
-    await editorReady(page);
-    editingURL = page.url();
-    await setContent(page, draft);
+    editingURL = await editAnotherDraft(page, draft);
   } finally { release(); }
   const open = page.getByRole("button", { name: "Open new share", exact: true });
   await expect(open).toBeVisible();
@@ -395,11 +399,12 @@ test("the saved editor format travels with the share and Delete only removes per
   } finally { await other.close(); }
 });
 
-test("expired text stays in personal history until explicitly removed", async ({ page, application, redis }, testInfo) => {
+test("expired text stays in personal history until explicitly removed, even if deletion finishes in another editor", async ({ page, context, application, redis }, testInfo) => {
   const text = await createText(page, application);
   await setContent(page, "# Expiry fixture");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(textLink(page, text)).toBeVisible();
+  await expect.poll(() => storedTextBackup(page, text.id)).toMatchObject({ content: "# Expiry fixture" });
   const key = `w2w:v2:share:text:${text.id}`;
   const token = `w2w:v2:token:${text.token}`;
   await redis.pexpire(key, 8000);
@@ -429,10 +434,42 @@ test("expired text stays in personal history until explicitly removed", async ({
   await expect(page.locator(".monaco-editor")).toHaveCount(0);
   await expect(textLink(page, text)).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("w2w-expired-text-kept.png") });
-  await page.getByRole("button", { name: "Delete Permanently" }).click();
-  await expect(page).toHaveURL(application.baseURL + "/");
+  const holder = await context.newPage();
+  let draftURL;
+  const draft = "My unsaved words while another text is being removed";
+  try {
+    await holder.goto(application.baseURL + "/");
+    await holder.evaluate(id => new Promise((resolve, reject) => {
+      const open = indexedDB.open("w2w.share-backups.v1", 1);
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction("copies", "readwrite");
+        const store = tx.objectStore("copies");
+        tx.onabort = () => reject(tx.error);
+        // Each request queues the next one before the transaction can commit.
+        // Closing this tab releases the lock and lets the pending delete run.
+        const key = `text-copy:${id}`;
+        function keepLocked() {
+          store.getKey(key).onsuccess = keepLocked;
+        }
+        store.getKey(key).onsuccess = () => { keepLocked(); resolve(); };
+      };
+    }), text.id);
+    const remove = page.getByRole("button", { name: "Delete Permanently" });
+    await remove.click();
+    await expect(remove).toBeDisabled();
+    draftURL = await editAnotherDraft(page, draft);
+    expect((await history(page)).map(entry => entry.id)).toContain(text.id);
+  } finally { await holder.close(); }
+
+  await expect(page.getByText("Removed from your list and this browser.", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(draftURL);
   await expect(textLink(page, text)).toHaveCount(0);
   expect(await history(page)).toEqual([]);
+  expect(await storedTextBackup(page, text.id)).toBeUndefined();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const draftId = new URL(draftURL).pathname.split("/").pop();
+  await expect.poll(() => storedTextBackup(page, draftId)).toMatchObject({ content: draft });
 });
 
 test.describe("text format on touch screens", () => {

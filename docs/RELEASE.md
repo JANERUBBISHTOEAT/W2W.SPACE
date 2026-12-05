@@ -16,13 +16,16 @@ The release controller temporarily installs an owned nginx maintenance hook.
 ## GitHub Actions automation
 
 `.github/workflows/deploy.yml` runs on pushes to `main`, or through **Actions →
-Deploy W2W → Run workflow** with `main` selected. It validates the exact commit,
-builds an image, checks it with disposable Redis and publishes its commit tag.
+Deploy W2W → Run workflow** with `main` selected. After acquiring the production
+queue slot, the build job checks whether its commit is still the head of `main`.
+A superseded run skips the build, smoke test, publication and deployment. For the
+current commit, the job validates the code, builds the image, checks it with
+disposable Redis and publishes its commit tag.
 A fresh runner checks out the same commit and checks the verified revision and
 registry digest from the successful build job. It then uses the deployment key to
 release that digest through the automatic maintenance window, backup and health
-checks. Immediately before sending the release, Actions queries the current `main`
-commit. A superseded run skips deployment, and a failed lookup stops the run.
+checks. Immediately before sending the release, Actions rechecks the head of
+`main` and skips deployment if it advanced. A failed lookup stops the run.
 The production concurrency group covers both jobs and retains up to 100 pending
 runs. A retry using this workflow joins the queue behind pending releases. Merging into `main`
 authorizes an automatic production release.
