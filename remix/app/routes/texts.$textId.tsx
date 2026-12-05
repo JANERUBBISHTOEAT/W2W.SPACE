@@ -10,17 +10,17 @@ import {
   useRevalidator,
   useSubmit,
 } from "react-router";
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback, type MutableRefObject } from "react";
 import * as FormatSelect from "@radix-ui/react-select";
-import MonacoEditor, { type OnMount } from "@monaco-editor/react";
-import type { editor } from "monaco-editor";
+import MonacoEditor from "@monaco-editor/react";
 import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
 import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from "~/utils/text.server";
 import { getTextTitle } from "~/utils/text-title";
-import { ShareValidationError } from "~/utils/share.server";
+import { readTextSaveForm } from "~/utils/request-body.server";
+import { ShareConflictError, ShareValidationError } from "~/utils/share.server";
 import { isTextLanguage, textLanguages, type TextLanguage } from "~/utils/text-language";
-import { deleteBackup, getBackup, saveBackup, useBackupAvailability } from "~/utils/share-backups";
+import { deleteBackup, getBackup, saveBackup, useBackupAvailability, type TextBackup } from "~/utils/share-backups";
 import { forgetText, getLocalText, rememberText, setTextAvailability, useLocalTexts, type TextSummary } from "~/utils/texts.local";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
@@ -29,16 +29,17 @@ export const loader = async ({ params }: LoaderFunctionArgs) => {
   return data({ text, textId }, { status: text ? 200 : 410, headers: { "Cache-Control": "no-store" } });
 };
 
-interface ActionData { success?: boolean; expired?: boolean; message?: string; text?: TextSummary }
+interface ActionData { success?: boolean; expired?: boolean; conflict?: boolean; message?: string; text?: TextSummary }
 
 export const action = async ({ params, request }: ActionFunctionArgs) => {
   if (!params.textId) return data({ success: false, message: "Text not found" }, { status: 404 });
-  const form = await request.formData();
-  const intent = form.get("intent");
+  let intent: FormDataEntryValue | null = null;
   try {
+    const form = await readTextSaveForm(request);
+    intent = form.get("intent");
     if (intent === "access") {
-      const text = await accessText(params.textId);
-      return Response.json({ success: !!text }, { status: text ? 200 : 404 });
+      const found = await accessText(params.textId);
+      return Response.json({ success: found }, { status: found ? 200 : 404 });
     }
     if (intent === "cancel") {
       await cancelTextDraft(params.textId);
@@ -46,12 +47,22 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
     }
     if (intent === "save") {
       const content = form.get("content");
-      if (typeof content !== "string") throw new ShareValidationError("Text content is required");
+      if (content !== null && typeof content !== "string") throw new ShareValidationError("Invalid text content");
+      const expectedVersion = form.get("expectedContentVersion");
+      if (expectedVersion !== null && (typeof expectedVersion !== "string" || !expectedVersion || expectedVersion.length > 64)) {
+        throw new ShareValidationError("Invalid text version");
+      }
       const title = form.get("title");
       if (title !== null && typeof title !== "string") throw new ShareValidationError("Invalid text title");
       const language = form.get("language");
       if (language !== null && !isTextLanguage(language)) throw new ShareValidationError("Invalid text format");
-      const text = await updateTextByTextId(params.textId, { content, title: title ?? undefined, language: language ?? undefined });
+      if (content === null && title === null && language === null && expectedVersion === null) {
+        throw new ShareValidationError("Missing text changes");
+      }
+      const text = await updateTextByTextId(params.textId, {
+        content: content ?? undefined, title: title ?? undefined, language: language ?? undefined,
+        expectedContentVersion: expectedVersion ?? undefined,
+      });
       return data(text
         ? { success: true, message: "Saved successfully", text: {
           id: text.id, token: text.token, lastAccessedAt: text.lastAccessedAt,
@@ -61,15 +72,58 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
     }
     return data({ success: false, message: "Unknown intent" }, { status: 400 });
   } catch (error) {
+    if (error instanceof Response) return data({ success: false, message: await error.text() }, { status: error.status });
+    if (error instanceof ShareConflictError) return data({ success: false, conflict: true }, { status: 409 });
     if (error instanceof ShareValidationError) return data({ success: false, message: error.message }, { status: 400 });
     if (intent === "cancel") return data({ success: false, message: "Could not cancel this text. Please try again." }, { status: 503 });
+    if (intent === "save") return data({ success: false, message: "Could not confirm the save. Your edits are still here." }, { status: 503 });
     throw error;
   }
 };
 
 export default function TextRoute() {
   const { text, textId } = useLoaderData<typeof loader>();
-  return text ? <TextEditor key={text.id} text={text} /> : <ExpiredText textId={textId} />;
+  return <TextSession key={textId} textId={textId} text={text} />;
+}
+
+type LoadedText = NonNullable<Awaited<ReturnType<typeof getTextByTextId>>>;
+
+function TextSession({ text, textId }: { text: LoadedText | null; textId: string }) {
+  // This buffer survives editor unmount on expiry, but never leaves the tab.
+  const pending = useRef<TextBackup | null>(null);
+  return text ? <TextEditor text={text} pending={pending} /> : <>
+    {pending.current && <RecoverEdits copy={pending.current} />}
+    <ExpiredText textId={textId} />
+  </>;
+}
+
+async function publishCopy(copy: TextBackup): Promise<TextSummary> {
+  const response = await fetch("/api/new/text", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ intent: "restore", ...copy }), signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw new Error("Could not republish this text. Your copy was kept.");
+  return response.json();
+}
+
+function RecoverEdits({ copy }: { copy: TextBackup }) {
+  const navigate = useNavigate();
+  const [publishing, setPublishing] = useState(false);
+  async function publish() {
+    setPublishing(true);
+    try {
+      const restored = await publishCopy(copy);
+      navigate(`/texts/${restored.id}`);
+    } catch {
+      toast.error("Could not publish your edits. You can still copy them here.");
+    } finally { setPublishing(false); }
+  }
+  return <section className="expired-edit-recovery" aria-label="Unsaved edits">
+    <h2>Your unsaved edits</h2>
+    <p>This share expired. Copy your text or save it with a new link before leaving this page.</p>
+    <textarea aria-label="Unsaved text" rows={6} readOnly value={copy.content} />
+    <button type="button" disabled={publishing} onClick={() => void publish()}>Save as new share</button>
+  </section>;
 }
 
 function ExpiredText({ textId }: { textId: string }) {
@@ -92,12 +146,7 @@ function ExpiredText({ textId }: { textId: string }) {
     onRestore={saved ? async () => {
       const copy = await getBackup("text", textId);
       if (!copy) throw new Error("No local copy in this browser.");
-      const response = await fetch("/api/new/text", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ intent: "restore", ...copy }), signal: AbortSignal.timeout(30000),
-      });
-      if (!response.ok) throw new Error("Could not republish this text. Your copy was kept.");
-      const restored: TextSummary = await response.json();
+      const restored = await publishCopy(copy);
       await saveBackup("text", restored.id, copy);
       rememberText(restored);
       await deleteBackup("text", textId);
@@ -108,7 +157,7 @@ function ExpiredText({ textId }: { textId: string }) {
   />;
 }
 
-function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getTextByTextId>>> }) {
+function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefObject<TextBackup | null> }) {
   const submit = useSubmit();
   const navigation = useNavigation();
   const navigate = useNavigate();
@@ -123,13 +172,18 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
     compact.addEventListener("change", update);
     return () => compact.removeEventListener("change", update);
   }, []);
-  const [content, setContent] = useState(
-    text.content ?? "# Welcome\n\nStart typing...",
-  );
+  const [bodyEdit, setBodyEdit] = useState<{ value: string; original: string; version: string } | null>(null);
+  const content = bodyEdit?.value ?? text.content;
+  const [conflict, setConflict] = useState(false);
   const [editedLanguage, setEditedLanguage] = useState<TextLanguage | null>(null);
   const language = editedLanguage ?? text.language ?? "markdown";
   const [editedTitle, setEditedTitle] = useState<string | null>(null);
   const title = editedTitle ?? getTextTitle(text);
+  useEffect(() => {
+    pending.current = bodyEdit || editedTitle !== null || editedLanguage !== null
+      ? { content, title: editedTitle ?? text.title, language: editedLanguage ?? text.language }
+      : null;
+  }, [pending, bodyEdit, content, text.title, text.language, editedTitle, editedLanguage]);
   useEffect(() => {
     if (text.draft) return;
     const summary = { id: text.id, title: getTextTitle(text), token: text.token, lastAccessedAt: text.lastAccessedAt };
@@ -158,7 +212,6 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
   const [isSaving, setIsSaving] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const actionData = useActionData<ActionData>();
-  const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const busy = isSaving || isCancelling || navigation.state !== "idle";
 
   const handleSave = useCallback(() => {
@@ -166,11 +219,12 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
     setIsSaving(true);
     const formData = new FormData();
     formData.append("intent", "save");
-    formData.append("content", editorRef.current?.getValue() ?? content);
+    formData.append("expectedContentVersion", bodyEdit?.version ?? text.contentVersion ?? "0");
+    if (bodyEdit) formData.append("content", bodyEdit.value);
     if (editedTitle !== null) formData.append("title", editedTitle);
     if (editedLanguage !== null) formData.append("language", editedLanguage);
     submit(formData, { method: "post", action: `/texts/${text.id}` });
-  }, [busy, content, editedTitle, editedLanguage, submit, text.id]);
+  }, [busy, bodyEdit, editedTitle, editedLanguage, submit, text.id, text.contentVersion]);
 
   const shownActionDataRef = useRef<typeof actionData>(undefined);
   const lastSavedToastId = useRef<string | number>();
@@ -182,6 +236,8 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
     setIsCancelling(false);
     if (actionData.success) {
       if (actionData.text) {
+        setBodyEdit(null);
+        setConflict(false);
         setEditedTitle(null);
         setEditedLanguage(null);
         try { rememberText(actionData.text); }
@@ -205,6 +261,9 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
             }
           : {}),
       });
+    } else if (actionData.conflict) {
+      setConflict(true);
+      void revalidate();
     } else if (actionData.expired) {
       void revalidate();
     } else if (actionData.message) {
@@ -212,13 +271,12 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
     }
   }, [actionData, revalidate]);
 
-  const handleEditorDidMount: OnMount = (editor) => {
-    editorRef.current = editor;
-  };
-
   const handleEditorChange = (value: string | undefined) => {
     if (value !== undefined) {
-      setContent(value);
+      setBodyEdit((edit) => {
+        const original = edit?.original ?? text.content;
+        return value === original ? null : { value, original, version: edit?.version ?? text.contentVersion ?? "0" };
+      });
     }
   };
 
@@ -269,6 +327,14 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
 
   return (
     <div id="text-editor-container">
+      {conflict && <section role="alert">
+        <p>Someone else saved a newer version. Copy your edits before loading their text.</p>
+        <button type="button" disabled={busy} onClick={() => {
+          setBodyEdit(null);
+          setConflict(false);
+          void revalidate();
+        }}>Load latest body</button>
+      </section>}
       <div id="text-editor-header">
         <div id="text-editor-header-left">
           <i
@@ -279,7 +345,7 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
             <input
               type="text"
               value={title}
-              onChange={(event) => setEditedTitle(event.target.value)}
+              onChange={(event) => setEditedTitle(event.target.value === getTextTitle(text) ? null : event.target.value)}
               disabled={busy}
               maxLength={80}
               aria-label="Text filename"
@@ -301,7 +367,7 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
         </div>
         <div id="text-editor-header-right">
           <FormatSelect.Root value={language} disabled={busy} onValueChange={(value) => {
-            if (isTextLanguage(value)) setEditedLanguage(value);
+            if (isTextLanguage(value)) setEditedLanguage(value === (text.language ?? "markdown") ? null : value);
           }}>
             <FormatSelect.Trigger className="text-format-trigger" aria-label="Select programming language">
               <FormatSelect.Value />
@@ -344,9 +410,9 @@ function TextEditor({ text }: { text: NonNullable<Awaited<ReturnType<typeof getT
             value={content}
             theme="vs"
             onChange={handleEditorChange}
-            onMount={handleEditorDidMount}
             loading={<div className="editor-loading">Loading Editor...</div>}
             options={{
+              readOnly: busy,
               fontSize: compactEditor ? 16 : 14,
               minimap: { enabled: !compactEditor },
               wordWrap: compactEditor ? "on" : "off",
