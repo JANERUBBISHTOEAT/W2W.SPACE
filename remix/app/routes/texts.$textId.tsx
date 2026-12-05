@@ -18,6 +18,7 @@ import DeletedShare from "~/components/DeletedShare";
 import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from "~/utils/text.server";
 import { copyVerifiedToken } from "~/utils/copy-token";
 import { useEditorLines } from "~/utils/use-editor-lines";
+import { useRestoredShare } from "~/utils/use-restored-share";
 import { getTextTitle } from "~/utils/text-title";
 import { readTextSaveForm } from "~/utils/request-body.server";
 import { ShareConflictError, ShareValidationError } from "~/utils/share.server";
@@ -109,13 +110,13 @@ async function publishCopy(copy: TextBackup): Promise<TextSummary> {
 }
 
 function RecoverEdits({ copy }: { copy: TextBackup }) {
-  const navigate = useNavigate();
+  const showRestored = useRestoredShare();
   const [publishing, setPublishing] = useState(false);
   async function publish() {
     setPublishing(true);
     try {
       const restored = await publishCopy(copy);
-      navigate(`/texts/${restored.id}`);
+      showRestored(`/texts/${restored.id}`, "Your edits were published with a new share link.");
     } catch {
       toast.error("Could not publish your edits. You can still copy them here.");
     } finally { setPublishing(false); }
@@ -130,6 +131,7 @@ function RecoverEdits({ copy }: { copy: TextBackup }) {
 
 function ExpiredText({ textId }: { textId: string }) {
   const navigate = useNavigate();
+  const showRestored = useRestoredShare();
   const saved = useLocalTexts().find(({ id }) => id === textId);
   const availability = useBackupAvailability("text", textId);
   const hasLocalCopyOrHistory = !!saved || availability === "available";
@@ -150,6 +152,7 @@ function ExpiredText({ textId }: { textId: string }) {
       const copy = await getBackup("text", textId);
       if (!copy) throw new Error("No local copy in this browser.");
       const restored = await publishCopy(copy);
+      const path = `/texts/${restored.id}`;
       try {
         const moved = await moveRestoredTextBackup(textId, restored.id, copy, restored.revision ?? 0, () => {
           rememberText(restored);
@@ -157,15 +160,15 @@ function ExpiredText({ textId }: { textId: string }) {
         });
         if (!moved) {
           toast.info("The new share was published. Your local copy was removed while restoring.", {
-            action: { label: "Open new share", onClick: () => navigate(`/texts/${restored.id}`) },
+            action: { label: "Open new share", onClick: () => navigate(path) },
           });
           return;
         }
-        toast.success("Text restored with a new share link.");
       } catch {
-        toast.warning("Text restored. Browser storage could not finish updating your local copies.");
+        showRestored(path, "Text restored. Browser storage could not finish updating your local copies.", "warning");
+        return;
       }
-      navigate(`/texts/${restored.id}`);
+      showRestored(path, "Text restored with a new share link.");
     } : undefined}
   />;
 }

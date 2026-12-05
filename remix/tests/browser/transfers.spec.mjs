@@ -244,7 +244,32 @@ for (const fullHistory of [false, true]) test(`an expired sent file can be resto
     const restore = page.getByRole("button", { name: "Restore and share" });
     await expect(restore).toBeEnabled();
     await page.screenshot({ path: testInfo.outputPath("w2w-expired-file-recovery.png") });
-    await restore.click();
+    if (fullHistory) {
+      let release;
+      const paused = new Promise(resolve => { release = resolve; });
+      let published = false;
+      await page.route("**/api/files", async route => {
+        if (!route.request().postData()?.includes("intent=publish")) return route.continue();
+        const response = await route.fetch();
+        published = response.ok();
+        await paused;
+        await route.fulfill({ response });
+      });
+      const token = page.locator('input[name="token"]');
+      try {
+        await restore.click();
+        await expect.poll(() => published).toBe(true);
+        await page.locator("#sidebar > a").click();
+        await token.fill("42");
+      } finally { release(); }
+      const open = page.getByRole("button", { name: "Open new share" });
+      await expect(open).toBeVisible();
+      await expect(page).toHaveURL(application.baseURL + "/");
+      await expect(token).toHaveValue("42");
+      await open.click();
+    } else {
+      await restore.click();
+    }
     await expect(page.getByRole("button", { name: "Seed" })).toBeVisible();
     await expect(page.locator(".file-title-copy[role=button]")).toBeVisible();
     expect(await redis.exists(key)).toBe(1);
