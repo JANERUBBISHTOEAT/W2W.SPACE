@@ -1,6 +1,6 @@
 import { readBoundedForm } from "~/utils/request-body.server";
 import { type ActionFunctionArgs } from "react-router";
-import { accessShare, publishShare, resolveToken, ShareValidationError } from "~/utils/share.server";
+import { accessShare, publishShare, resolveToken, verifyShareToken, ShareValidationError } from "~/utils/share.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const form = await readBoundedForm(request);
@@ -13,6 +13,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const size = string("filesize");
       const share = await publishShare({ magnet, filename: string("filename"), type: string("filetype"), size: size === undefined ? undefined : Number(size) });
       return Response.json({ intent, type: "file", share, shareId: share.id, fileId: share.id, token: share.token, magnet: share.magnet });
+    }
+    if (intent === "verifyTextToken") {
+      const token = form.get("token");
+      const textId = form.get("textId");
+      if (typeof textId !== "string" || !/^[a-f\d-]{36}$/i.test(textId) ||
+          typeof token !== "string" || !/^\d{1,6}$/.test(token)) {
+        throw new ShareValidationError("A text ID and sharing token are required");
+      }
+      const verified = await verifyShareToken("text", textId, token);
+      return new Response(null, {
+        status: verified ? 204 : 410,
+        headers: { "Cache-Control": "no-store" },
+      });
     }
     if (intent === "acquireMagnet") {
       const token = form.get("token");

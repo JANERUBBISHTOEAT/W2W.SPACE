@@ -153,3 +153,30 @@ test("legacy v2 data upgrades on touch and subsequent touches renew without sett
     assert(Math.abs(await redis.pttl(recordKey) - await redis.pttl(tokenKey(existing.token))) < 50);
   `);
 });
+
+test("copy verification checks the record and current token alias without renewing either", async (t) => {
+  const run = await storageCases(t);
+  await run(`
+    const text = await createTextShare("Only this document");
+    const other = await createTextShare("Another document");
+    const file = await publishShare({ magnet: "magnet:?xt=urn:btih:" + "c".repeat(40) });
+    const alias = tokenKey(text.token);
+    const document = key("text", text.id);
+    await redis.pexpire(alias, 60000);
+    await redis.pexpire(document, 60000);
+    const lifetime = await redis.pttl(document);
+    assert.equal(await utilities.verifyShareToken("text", text.id, text.token), true);
+    assert.equal(await utilities.verifyShareToken("file", file.id, file.token), true);
+    assert((await redis.pttl(document)) <= lifetime);
+    assert((await redis.pttl(alias)) <= 60000);
+    assert.equal(await utilities.verifyShareToken("text", text.id, other.token), false);
+    await redis.set(alias, JSON.stringify({ kind: "text", id: other.id }));
+    assert.equal(await utilities.verifyShareToken("text", text.id, text.token), false);
+    // Neither an inconsistently reassigned alias nor an expired record can verify.
+    assert.equal(await utilities.verifyShareToken("text", other.id, text.token), false);
+    await redis.del(tokenKey(file.token));
+    assert.equal(await utilities.verifyShareToken("file", file.id, file.token), false);
+    await redis.del(key("text", other.id));
+    assert.equal(await utilities.verifyShareToken("text", other.id, other.token), false);
+  `);
+});

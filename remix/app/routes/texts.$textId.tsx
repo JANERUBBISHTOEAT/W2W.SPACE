@@ -16,6 +16,7 @@ import MonacoEditor from "~/components/MonacoEditor";
 import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
 import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from "~/utils/text.server";
+import { copyVerifiedToken } from "~/utils/copy-token";
 import { useEditorLines } from "~/utils/use-editor-lines";
 import { getTextTitle } from "~/utils/text-title";
 import { readTextSaveForm } from "~/utils/request-body.server";
@@ -165,6 +166,23 @@ function ExpiredText({ textId }: { textId: string }) {
   />;
 }
 
+async function copyTextToken({ id, token }: Pick<TextSummary, "id" | "token">, successMessage: string) {
+  try {
+    await copyVerifiedToken(async () => {
+      const response = await fetch("/api/new/token", {
+        method: "POST",
+        body: new URLSearchParams({ intent: "verifyTextToken", textId: id, token }),
+        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),
+      });
+      if (response.status !== 204) throw new Error("This token no longer identifies this text.");
+      return token;
+    });
+    toast.success(successMessage);
+  } catch {
+    toast.error("Could not verify and copy the token. Check your connection and clipboard access, then reopen the share.");
+  }
+}
+
 function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefObject<TextBackup | null> }) {
   const submit = useSubmit();
   const navigation = useNavigation();
@@ -259,19 +277,14 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
         catch { /* The history store displays a storage error; the server save succeeded. */ }
       }
       const msg = actionData.message || "Saved successfully";
-      const token = actionData.text?.token;
+      const saved = actionData.text;
       if (lastSavedToastId.current !== undefined) toast.dismiss(lastSavedToastId.current);
       lastSavedToastId.current = toast.success(msg, {
-        ...(token
+        ...(saved
           ? {
               action: {
                 label: "Copy token",
-                onClick: () => {
-                  navigator.clipboard.writeText(token).then(
-                    () => toast.success("Copied!"),
-                    () => toast.error("Failed to copy"),
-                  );
-                },
+                onClick: () => { void copyTextToken(saved, "Copied!"); },
               },
             }
           : {}),
@@ -333,13 +346,6 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
     submit({ intent: "cancel" }, { method: "post", action: `/texts/${text.id}` });
   };
 
-  const copyToken = async () => {
-    if (text?.token) {
-      await navigator.clipboard.writeText(text.token);
-      toast.success("Token copied to clipboard");
-    }
-  };
-
   return (
     <div id="text-editor-container">
       {conflict && <section role="alert" aria-label="Text save conflict">
@@ -375,7 +381,7 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
               disabled
               readOnly
             />
-            <button id="copy-token" type="button" onClick={copyToken}>
+            <button id="copy-token" type="button" onClick={() => void copyTextToken(text, "Token copied to clipboard")}>
               Copy
             </button>
           </p>
