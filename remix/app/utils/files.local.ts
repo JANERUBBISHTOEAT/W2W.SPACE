@@ -57,15 +57,17 @@ export const LOCAL_FILES_KEY = "w2w.files.v1";
 const changeEvent = "w2w:files-changed";
 const pastedFiles = new Map<string, File>();
 
+function isLocalFile(file: Partial<LocalFile> | null): file is LocalFile {
+  return !!file && typeof file === "object" && typeof file.id === "string" &&
+    typeof file.displayName === "string" && typeof file.notes === "string" &&
+    typeof file.favorite === "boolean" && typeof file.createdAt === "string";
+}
+
 export function listLocalFiles(): LocalFile[] {
   if (typeof window === "undefined") return [];
   try {
     const value: unknown = JSON.parse(localStorage.getItem(LOCAL_FILES_KEY) || "[]");
-    return Array.isArray(value) ? value.filter((file): file is LocalFile =>
-      !!file && typeof file === "object" && typeof file.id === "string" &&
-      typeof file.displayName === "string" && typeof file.notes === "string" &&
-      typeof file.favorite === "boolean" && typeof file.createdAt === "string",
-    ) : [];
+    return Array.isArray(value) ? value.filter(isLocalFile) : [];
   } catch {
     return [];
   }
@@ -87,19 +89,65 @@ export function getLocalFile(id: string) {
   return listLocalFiles().find((file) => file.id === id || file.shareId === id);
 }
 
+// Tabs opened before the removal journal only broadcast changes to the file list.
+type HistoryObserver = (file: LocalFile, removed: boolean) => void;
+const historyObservers = new Set<HistoryObserver>();
+function historyByShare(value: string | null) {
+  const result = new Map<string, LocalFile>();
+  for (const row of JSON.parse(value || "[]")) {
+    if (typeof row?.shareId === "string" && typeof row.id === "string") result.set(row.shareId, row);
+  }
+  return result;
+}
+if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("storage", event => {
+  if (event.key !== LOCAL_FILES_KEY || !historyObservers.size) return;
+  try {
+    const before = historyByShare(event.oldValue);
+    const after = historyByShare(event.newValue);
+    const latest = localStorage.getItem(LOCAL_FILES_KEY);
+    const current = latest === event.newValue ? after : historyByShare(latest);
+    for (const [shareId, file] of before) {
+      if (after.get(shareId)?.id === file.id || current.get(shareId)?.id === file.id) continue;
+      for (const observer of historyObservers) observer(file, true);
+    }
+    for (const [shareId, file] of after) {
+      if (before.get(shareId)?.id === file.id || current.get(shareId)?.id !== file.id) continue;
+      for (const observer of historyObservers) observer(file, false);
+    }
+  } catch { /* A malformed or unavailable list cannot identify a removed record. */ }
+});
+
 /** A short code can resolve to any file. Capture just the record IDs until its target is known. */
 export function beginFileReceive(shareId?: string, onRemoved?: () => void) {
+  const started = Date.now();
   const removals = watchFileRemovals(shareId, onRemoved);
   const records = new Map(listLocalFiles().filter(file => file.shareId && (!shareId || file.shareId === shareId))
     .map(file => [file.shareId, file.id]));
+  let target = shareId;
+  const observe: HistoryObserver = (file, removed) => {
+    const id = file.shareId;
+    if (!id || (target && target !== id)) return;
+    const known = records.get(id);
+    if (!removed) {
+      if (!known && isLocalFile(file)) records.set(id, file.id);
+      return;
+    }
+    // A queued deletion for an earlier UUID must not interrupt a newer receive.
+    // An unwitnessed row created in our starting millisecond, or without a
+    // usable date, is ambiguous. Let deletion win until an explicit retry.
+    const created = Date.parse(file.createdAt);
+    const predates = created < started && new Date(created).toISOString() === file.createdAt;
+    if (known ? known === file.id : !predates) removals.removed(id);
+  };
+  historyObservers.add(observe);
   return {
     allows(id: string) {
       const previous = records.get(id);
       return removals.allows(id) && (!previous || getLocalFile(id)?.id === previous);
     },
-    identify: removals.identify,
+    identify(id: string) { target = id; return removals.identify(id); },
     changed: removals.changed,
-    close: removals.close,
+    close() { historyObservers.delete(observe); removals.close(); },
   };
 }
 

@@ -24,7 +24,7 @@ const compiled = await build({
   }],
 });
 
-function browser(records = new Map()) {
+function browser(records = new Map(), clock = Date) {
   const notifications = [];
   const module = { exports: {} };
   const window = new EventTarget();
@@ -37,7 +37,7 @@ function browser(records = new Map()) {
     window,
     localStorage: storage,
     crypto: { randomUUID, subtle: webcrypto.subtle }, TextEncoder,
-    Event, notifications,
+    Event, notifications, Date: clock,
   });
   return { store: module.exports, records, storage, notifications, window };
 }
@@ -280,4 +280,84 @@ test("clearing the deletion journal invalidates an outstanding lookup without bl
   assert.equal(next.allows(share.id), true);
   old.close();
   next.close();
+});
+
+// The previous release wrote the filtered list to this key when deleting.
+// Deliver events separately so the tests can resume a tab with events queued.
+function legacyWrite(profile, rows) {
+  const key = "w2w.files.v1";
+  const oldValue = profile.storage.getItem(key);
+  const newValue = JSON.stringify(rows);
+  profile.storage.setItem(key, newValue);
+  return () => {
+    const event = new Event("storage");
+    Object.assign(event, { key, oldValue, newValue });
+    profile.window.dispatchEvent(event);
+  };
+}
+
+function legacyRow(createdAt) {
+  return { id: randomUUID(), shareId: share.id, share, createdAt,
+    displayName: share.filename, notes: "", favorite: false, direction: "receive" };
+}
+
+test("an old tab's queued add and removal cancel a cold receive but spare its later retry and other files", async () => {
+  let now = Date.now();
+  const profile = browser(new Map(), class extends Date { static now() { return now; } });
+  const cold = profile.store.beginFileReceive();
+  const other = profile.store.beginFileReceive();
+  const record = legacyRow(new Date(++now).toISOString());
+  const add = legacyWrite(profile, [record]);
+  const remove = legacyWrite(profile, []);
+  now++;
+  const retry = profile.store.beginFileReceive();
+  add();
+  remove();
+  for (const intent of [cold, retry]) await intent.identify(share.id);
+  const otherId = "b".repeat(40);
+  await other.identify(otherId);
+  assert.equal(cold.allows(share.id), false);
+  assert.equal(retry.allows(share.id), true);
+  assert.equal(other.allows(otherId), true);
+  for (const intent of [cold, retry, other]) intent.close();
+});
+
+test("an observed legacy UUID guards its receive, including when the old row was restored with its original date", async () => {
+  const profile = browser();
+  const cold = profile.store.beginFileReceive(share.id);
+  const record = legacyRow("2019-01-01T00:00:00Z");
+  legacyWrite(profile, [record])();
+  assert.equal(cold.allows(share.id), true);
+  const remove = legacyWrite(profile, []);
+  const replacement = profile.store.rememberShare(share);
+  const retry = profile.store.beginFileReceive(share.id);
+  assert.notEqual(replacement.id, record.id);
+  remove();
+  await Promise.all([cold.identify(share.id), retry.identify(share.id)]);
+  assert.equal(cold.allows(share.id), false);
+  assert.equal(retry.allows(share.id), true);
+  cold.close();
+  retry.close();
+});
+
+test("ambiguous old removal dates cancel a pending receive once and allow explicit retry", async () => {
+  const now = Date.now();
+  for (const createdAt of [new Date(now).toISOString(), undefined, "not a date", "03/04/2020"]) {
+    const profile = browser(new Map(), class extends Date { static now() { return now; } });
+    const request = profile.store.beginFileReceive();
+    const row = legacyRow(createdAt);
+    const add = legacyWrite(profile, [row]);
+    const remove = legacyWrite(profile, []);
+    const sameTick = profile.store.beginFileReceive();
+    add();
+    remove();
+    const retry = profile.store.beginFileReceive();
+    await Promise.all([request, sameTick, retry].map(intent => intent.identify(share.id)));
+    assert.equal(request.allows(share.id), false);
+    assert.equal(sameTick.allows(share.id), false);
+    assert.equal(retry.allows(share.id), true);
+    request.close();
+    sameTick.close();
+    retry.close();
+  }
 });

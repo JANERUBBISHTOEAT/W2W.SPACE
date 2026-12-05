@@ -95,6 +95,7 @@ export function watchFileRemovals(shareId?: string, onRemoved?: () => void) {
   const observer = { observe, local };
   observers.add(observer);
   return {
+    removed: local,
     identify(id: string) {
       target = id;
       return identifying ??= fileRemovalTag(id).then(value => {
