@@ -320,8 +320,7 @@ for (const fullHistory of [false, true]) test(`an expired sent file can be resto
     const id = new URL(page.url()).pathname.split("/")[2];
     await expect.poll(() => localFileCopy(page, id)).toBe(contents);
     const key = `w2w:v2:share:file:${id}`;
-    await redis.pexpire(key, 1);
-    await expect.poll(() => redis.exists(key)).toBe(0);
+    expect(await redis.del(key)).toBe(1);
     await page.close();
     page = await sender.context.newPage();
     if (fullHistory) await page.addInitScript(() => {
@@ -367,8 +366,7 @@ for (const fullHistory of [false, true]) test(`an expired sent file can be resto
     await expect(page.locator(".file-title-copy[role=button]")).toBeVisible();
     expect(await redis.exists(key)).toBe(1);
     expect(await localFileCopy(page, id)).toBe(contents);
-    await redis.pexpire(key, 1);
-    await expect.poll(() => redis.exists(key)).toBe(0);
+    expect(await redis.del(key)).toBe(1);
     const expired = await sender.context.newPage();
     await expired.goto(application.baseURL + "/files/" + id);
     await expect(expired.getByRole("button", { name: "Restore and share" })).toBeEnabled();
@@ -717,8 +715,7 @@ test("removing one received share revokes only its links and a new receive resto
     await expect(page.locator("#fileList a")).toHaveCount(2);
     await expect.poll(() => localFileCopy(page, first.id)).toBe(first.filename);
     const key = `w2w:v2:share:file:${first.id}`;
-    await redis.pexpire(key, 1);
-    await expect.poll(() => redis.exists(key)).toBe(0);
+    expect(await redis.del(key)).toBe(1);
     await page.locator(`nav a[href="/files/${first.id}"]`).click();
     await page.getByRole("button", { name: "Restore and share" }).click();
     await expect(page.getByRole("button", { name: "Seed", exact: true })).toBeVisible();
@@ -975,8 +972,7 @@ for (const reopen of [false, true]) test(`a delayed restore cannot revive a dele
     await expect.poll(() => localFileCopy(seed, id)).toBe("old copy");
     await seed.close();
     const key = `w2w:v2:share:file:${id}`;
-    await redis.pexpire(key, 1);
-    await expect.poll(() => redis.exists(key)).toBe(0);
+    expect(await redis.del(key)).toBe(1);
 
     const a = await sender.context.newPage();
     const b = await sender.context.newPage();
