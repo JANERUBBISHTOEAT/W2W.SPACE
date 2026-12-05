@@ -790,22 +790,30 @@ fi
                 self.assertNotEqual(failed.returncode, 0)
                 self.assertEqual(failed.stdout, "")
 
-    def test_build_verified_checks_marker_and_builds_fresh_for_changed_inputs(self):
+    def test_build_verified_requires_marker_and_builds_fresh_for_custom_repo_or_changed_inputs(self):
         repo = self.script.parent
         for name in ("dockerfile", "package.json", "package-lock.json", ".dockerignore"):
             shutil.copyfile(HERE.parents[1] / "remix" / name, repo / "remix" / name)
-        with (repo / "remix/package.json").open("a") as manifest:
-            manifest.write("\n")
         revision = commit(repo)
         command = ["bash", str(self.script), "build-verified"]
         env = dict(self.env, W2W_REUSE_DEPLOYED_RUNTIME="1")
         self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
-        (repo / ".git/w2w-release-verified").write_text(revision + "\n")
         (repo.parent / "docker").write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-        result = subprocess.run(command, env=env, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--load", result.stdout.splitlines())
-        self.assertNotIn("RUNTIME_DONOR", result.stdout)
+        skopeo = repo.parent / "skopeo"
+        skopeo.write_text('#!/bin/sh\nexit 99\n')
+        skopeo.chmod(0o755)
+        for repository in ("another-team/w2w", "zheyuanwei/w2w"):
+            with self.subTest(repository=repository):
+                if repository == "zheyuanwei/w2w":
+                    with (repo / "remix/package.json").open("a") as manifest:
+                        manifest.write("\n")
+                    revision = commit(repo)
+                (repo / ".git/w2w-release-verified").write_text(revision + "\n")
+                result = subprocess.run(command, env=dict(env, W2W_IMAGE_REPOSITORY=repository),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--load", result.stdout.splitlines())
+                self.assertNotIn("RUNTIME_DONOR", result.stdout)
 
 
 class RunnerTransportTests(unittest.TestCase):

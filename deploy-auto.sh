@@ -83,7 +83,7 @@ build_image() (
   if [[ -n ${NODE_EXTRA_CA_CERTS:-} && -f $NODE_EXTRA_CA_CERTS ]]; then
     options+=(--secret "id=proxy_ca,src=$NODE_EXTRA_CA_CERTS")
   fi
-  if [[ ${W2W_REUSE_DEPLOYED_RUNTIME:-0} == 1 ]]; then
+  if [[ ${W2W_REUSE_DEPLOYED_RUNTIME:-0} == 1 && $(canonical_repository "$image_repository") == docker.io/zheyuanwei/w2w ]]; then
     # This fingerprint covers the reviewed build recipe and all npm install inputs.
     # A new recipe, lockfile or upstream Node image uses the fresh-runtime stage.
     expected_inputs=6b37681e7e919b11f5ca5ce5d816e5f3f2f9b3d5170f507daec47f4f19f4f34e
