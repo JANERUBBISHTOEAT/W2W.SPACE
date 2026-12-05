@@ -309,6 +309,14 @@ async function access(kind: ShareKind, id: string, mode: "access" | "touch" | "i
   return redis.eval(accessLua, 1, recordKey(kind, id), ...argumentsFor(kind), mode, patch, expectedToken, id);
 }
 const textIdPattern = /^[a-f\d-]{36}$/i;
+/** Check the record and its alias together without returning content or renewing either TTL. */
+export async function verifyShareToken(kind: ShareKind, id: string, token: string): Promise<boolean> {
+  if (!/^\d{1,6}$/.test(token)) return false;
+  if (kind === "file") {
+    try { id = normalizeInfoHash(id); } catch { return false; }
+  } else if (!textIdPattern.test(id)) return false;
+  return await access(kind, id, "inspect", token) === 1;
+}
 async function read<T>(kind: ShareKind, id: string, touch: boolean, expectedToken = ""): Promise<T | null> {
   if (kind === "file") {
     try { id = normalizeInfoHash(id); } catch { return null; }

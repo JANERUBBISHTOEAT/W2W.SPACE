@@ -543,6 +543,49 @@ test("save notifications do not stack and their body, close button and copy acti
   await expect(copied).toHaveCount(0);
 });
 
+test("toolbar copies the verified text token and preserves the clipboard when offline", async ({ page, context, application }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const text = await createText(page, application);
+  const copy = page.getByRole("button", { name: "Copy", exact: true });
+  const result = page.waitForResponse(res => new URL(res.url()).pathname === "/api/new/token");
+  await copy.click();
+  const verified = await result;
+  expect(verified.status()).toBe(204);
+  expect(await verified.text()).toBe("");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text.token);
+  await page.evaluate(() => navigator.clipboard.writeText("Keep this clipboard"));
+  await context.setOffline(true);
+  await copy.click();
+  await expect(page.getByText(/Could not verify and copy the token/)).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Keep this clipboard");
+});
+
+test("the saved notification refuses a short code reassigned to a different document", async ({ page, context, application, redis }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const text = await createText(page, application);
+  const replacement = await page.request.post(application.baseURL + "/api/new/text", { data: {
+    intent: "restore", content: "Different shared text",
+  } });
+  expect(replacement.status()).toBe(201);
+  const other = await replacement.json();
+  const recordKey = "w2w:v2:share:text:" + other.id;
+  const newOwner = JSON.parse(await redis.get(recordKey));
+  await page.evaluate(() => navigator.clipboard.writeText("Keep the previous clipboard"));
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const copy = page.getByRole("button", { name: "Copy token", exact: true });
+  await expect(copy).toBeVisible();
+  await redis.multi()
+    .del("w2w:v2:share:text:" + text.id, "w2w:v2:token:" + other.token)
+    .set(recordKey, JSON.stringify({ ...newOwner, token: text.token }), "KEEPTTL")
+    .set("w2w:v2:token:" + text.token, JSON.stringify({ kind: "text", id: other.id }), "KEEPTTL")
+    .exec();
+  const result = page.waitForResponse(res => new URL(res.url()).pathname === "/api/new/token");
+  await copy.click();
+  expect((await result).status()).toBe(410);
+  await expect(page.getByText(/Could not verify and copy the token/)).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Keep the previous clipboard");
+});
+
 test("an already-started text backup restores only its local sidebar entry after another tab deletes it", async ({ page, context, application, redis }) => {
   const text = await createText(page, application);
   await setContent(page, "Writeback content");
