@@ -472,3 +472,62 @@ test("an idle browser reloads without an interruption prompt", async ({ page, ap
   await expect(page.locator("#sidebar")).toBeVisible();
   expect(dialogs).toEqual([]);
 });
+
+test("removing one received share revokes only its links and a new receive restores its backup", async ({ browser, application }) => {
+  test.setTimeout(120000);
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const receiver = await localPeerContext(browser, application, tracker);
+  const redis = new Redis(application.redis);
+  try {
+    const seed = await sender.context.newPage();
+    const page = await receiver.context.newPage();
+    await seed.goto(application.baseURL + "/");
+    await page.goto(application.baseURL + "/");
+    const input = page.getByRole("textbox", { name: "Share token" });
+    const shares = [];
+    for (const name of ["first.txt", "second.txt"]) {
+      await seed.getByRole("button", { name: "New", exact: true }).click();
+      await seed.getByRole("button", { name: /New File/ }).click();
+      const published = seed.waitForResponse(response => /\/api\/[^/]+\/token$/.test(response.url()));
+      await seed.locator("#fileInput").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from(name) });
+      const { share } = await (await published).json();
+      await expect(seed.getByRole("button", { name: "Seed", exact: true })).toBeVisible();
+      await input.fill(share.token);
+      await input.press("Enter");
+      const link = page.locator("#fileList a", { hasText: name });
+      await expect(link).toBeVisible({ timeout: 45000 });
+      await expect.poll(() => localFileCopy(page, share.id)).toBe(name);
+      shares.push({ ...share, url: await link.getAttribute("href") });
+    }
+
+    const [first, second] = shares;
+    await page.locator(`nav a[href="/files/${first.id}"]`).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("button", { name: "Yes, delete it!" }).click();
+    await expect(page).toHaveURL(application.baseURL + "/");
+    await expect(page.locator("#fileList a")).toHaveCount(1);
+    expect(await localFileCopy(page, first.id)).toBeNull();
+    expect(await page.evaluate(url => fetch(url).then(() => true, () => false), first.url)).toBe(false);
+    expect(await page.evaluate(url => fetch(url).then(r => r.text()), second.url)).toBe(second.filename);
+
+    const download = page.waitForEvent("download");
+    await input.fill(first.token);
+    await input.press("Enter");
+    expect((await download).suggestedFilename()).toBe(first.filename);
+    await expect(page.locator("#fileList a")).toHaveCount(2);
+    await expect.poll(() => localFileCopy(page, first.id)).toBe(first.filename);
+    const key = `w2w:v2:share:file:${first.id}`;
+    await redis.pexpire(key, 1);
+    await expect.poll(() => redis.exists(key)).toBe(0);
+    await page.locator(`nav a[href="/files/${first.id}"]`).click();
+    await page.getByRole("button", { name: "Restore and share" }).click();
+    await expect(page.getByRole("button", { name: "Seed", exact: true })).toBeVisible();
+    expect(await redis.exists(key)).toBe(1);
+  } finally {
+    await redis.quit();
+    await receiver.stop();
+    await sender.stop();
+    await tracker.stop();
+  }
+});

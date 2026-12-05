@@ -163,13 +163,13 @@ test("clearing activity followed by pending completions cannot create negative c
 test("download links remain available when views unsubscribe and return", () => {
   const state = createTransferState();
   const unsubscribe = state.subscribe(() => {});
-  state.addFile("report.txt", "blob:report");
+  state.addFile("report", "report.txt", "blob:report");
   unsubscribe();
-  state.addFile("photo.png", "blob:photo");
+  state.addFile("photo", "photo.png", "blob:photo");
 
   assert.deepEqual(state.snapshot().files, [
-    { name: "report.txt", url: "blob:report" },
-    { name: "photo.png", url: "blob:photo" },
+    { shareId: "report", name: "report.txt", url: "blob:report" },
+    { shareId: "photo", name: "photo.png", url: "blob:photo" },
   ]);
 });
 

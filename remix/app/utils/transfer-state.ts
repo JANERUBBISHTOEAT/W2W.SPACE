@@ -5,7 +5,7 @@ export interface TransferSnapshot {
   downloading: number;
   seeding: number;
   progress: number;
-  files: ReadonlyArray<{ name: string; url: string }>;
+  files: ReadonlyArray<{ shareId: string; name: string; url: string }>;
 }
 
 export const EMPTY_TRANSFERS: TransferSnapshot = {
@@ -64,8 +64,15 @@ export function createTransferState() {
       torrent.on("error", remove);
       publish();
     },
-    addFile(name: string, url: string) {
-      files = [...files, { name, url }];
+    addFile(shareId: string, name: string, url: string) {
+      files = [...files, { shareId, name, url }];
+      publish();
+    },
+    removeFiles(shareId: string) {
+      const removed = files.filter(file => file.shareId === shareId);
+      if (!removed.length) return;
+      files = files.filter(file => file.shareId !== shareId);
+      for (const file of removed) URL.revokeObjectURL(file.url);
       publish();
     },
     refresh: publish,
