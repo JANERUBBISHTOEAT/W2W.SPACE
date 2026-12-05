@@ -228,6 +228,10 @@ export async function publishShare(metadata: FileMetadata): Promise<FileShare> {
   });
 }
 /** Metadata inspection (sidebar refresh, preload) must never extend a share. */
+export async function getFileShares(ids: string[]): Promise<(FileShare | null)[]> {
+  const records = await redis.mget(...ids.map(id => recordKey("file", id)));
+  return records.map(raw => raw === null ? null : JSON.parse(raw) as FileShare);
+}
 export function getShare(id: string) { return read<FileShare>("file", id, false); }
 export function accessShare(id: string) { return read<FileShare>("file", id, true); }
 export function createTextShare(content = "# Welcome to Text Editor\n\nStart typing...", options: { draft?: boolean; title?: string; language?: TextLanguage } = {}) {

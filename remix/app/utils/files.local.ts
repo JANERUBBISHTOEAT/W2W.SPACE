@@ -67,6 +67,24 @@ export function putLocalFile(file: LocalFile): LocalFile {
   return file;
 }
 
+/** Apply a completed availability check without recreating entries removed while it ran. */
+export function refreshLocalFileShares(results: ReadonlyMap<string, PublicShare | null>) {
+  let changed = false;
+  const files = listLocalFiles().map(file => {
+    const share = file.shareId ? results.get(file.shareId) : undefined;
+    if (share === undefined) return file;
+    if (share === null) {
+      if (file.status === "expired") return file;
+      changed = true;
+      return { ...file, status: "expired" as const };
+    }
+    if (!file.status && file.share?.token === share.token && file.share.lastAccessedAt >= share.lastAccessedAt) return file;
+    changed = true;
+    return { ...file, share, status: undefined };
+  });
+  if (changed) writeFiles(files);
+}
+
 // Restore the single entry captured before a backup started. If another tab
 // already has it, preserve the latest name, notes, favorite and availability.
 export function keepBackedUpFileInList(snapshot: LocalFile) {
