@@ -35,7 +35,7 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
   const [token, setToken] = useState<string>();
   const [torrent, setTorrent] = useState<BrowserTorrent>();
   const [error, setError] = useState<string>();
-  const seedingRef = useRef(false);
+  const seedController = useRef<AbortController>();
   const mountedRef = useRef(true);
   const nameRef = useRef(name);
   const notesRef = useRef(notes);
@@ -46,27 +46,36 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
   const shownMessageKeyRef = useRef<string>();
 
   const handleSubmit = useCallback((selectedFile: File) => {
-    if (seedingRef.current) return;
-    const current = getLocalFile(savedFile.id);
-    if (!current) return;
+    if (seedController.current) return;
+    const original = getLocalFile(savedFile.id);
+    if (!original) return;
     const draftName = nameRef.current || selectedFile.name;
     const draftNotes = notesRef.current;
-    try {
-      putLocalFile({ ...current, displayName: draftName, notes: draftNotes });
-    } catch { return; }
+    if (!original.shareId) {
+      try {
+        putLocalFile({ ...original, displayName: draftName, notes: draftNotes });
+      } catch { return; }
+    }
     setFile(selectedFile);
     setName(draftName);
     nameRef.current = draftName;
-    seedingRef.current = true;
-    const seedPromise = seedFile(selectedFile).then(async (readyTorrent) => {
+    const controller = new AbortController();
+    seedController.current = controller;
+    const params = original.share ? new URL(original.share.magnet).searchParams : undefined;
+    const trackers = params?.getAll("tr");
+    const seedPromise = seedFile(selectedFile, params?.get("dn") || undefined, {
+      expectedInfoHash: original.shareId,
+      announce: trackers?.length ? trackers : undefined,
+      signal: controller.signal,
+    }).then(async (readyTorrent) => {
       if (mountedRef.current) setTorrent(readyTorrent);
       const formData = new FormData();
       formData.set("intent", "acquireToken");
       formData.set("magnet", readyTorrent.magnetURI);
-      formData.set("filename", selectedFile.name);
+      formData.set("filename", readyTorrent.name);
       formData.set("filetype", selectedFile.type);
       formData.set("filesize", String(selectedFile.size));
-      const response = await fetch(`/api/${savedFile.id}/token`, { method: "POST", body: formData, signal: AbortSignal.timeout(30000) });
+      const response = await fetch(`/api/${savedFile.id}/token`, { method: "POST", body: formData, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]) });
       const result: { token?: string; share?: PublicShare; error?: string } = await response.json();
       if (!response.ok || typeof result.token !== "string" || !result.token || !result.share) {
         throw new Error(result.error || "Could not obtain a share token");
@@ -76,20 +85,22 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
       // but do not resurrect a draft the user explicitly removed.
       const current = getLocalFile(savedFile.id);
       if (current) {
-        if (mountedRef.current && current.displayName === draftName && current.notes === draftNotes) {
+        const initialName = original.shareId ? original.displayName : draftName;
+        const initialNotes = original.shareId ? original.notes : draftNotes;
+        if (mountedRef.current && current.displayName === initialName && current.notes === initialNotes) {
           putLocalFile({ ...current, displayName: nameRef.current, notes: notesRef.current });
         }
         const localFile = rememberShare(result.share, "seed", savedFile.id);
         try {
           await saveBackup("file", result.share.id, {
-            name: selectedFile.name, entries: [{ name: selectedFile.name, blob: selectedFile }],
+            name: readyTorrent.name, entries: [{ name: readyTorrent.name, blob: selectedFile }],
           });
           keepBackedUpFileInList(localFile);
         } catch { toast.error("The file was shared, but this browser could not save a backup."); }
         if (mountedRef.current) navigate(`/files/${localFile.shareId || localFile.id}/?message=File+saved`);
       }
       return result.token;
-    }).finally(() => { seedingRef.current = false; });
+    }).finally(() => { seedController.current = undefined; });
     toast.promise(seedPromise, {
       loading: "Seeding...",
       success: (shareToken) => ({
@@ -212,6 +223,7 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
       <p>
         <button type="submit">Save</button>
         <button type="button" onClick={() => {
+          seedController.current?.abort(new Error("Seeding cancelled."));
           if (!savedFile.shareId) {
             removeLocalFile(savedFile.id);
             navigate("/?message=Aborted");

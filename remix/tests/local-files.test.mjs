@@ -134,3 +134,26 @@ test("backup writeback restores only a missing entry and never overwrites curren
   assert.equal(store.getLocalFile(share.id).favorite, true);
   assert.equal(store.listLocalFiles().length, 2);
 });
+
+test("a batch refresh writes only changed shares once and preserves local edits and removals", () => {
+  const { store, storage } = browser();
+  const second = { ...share, id: "b".repeat(40) };
+  const removed = { ...share, id: "c".repeat(40) };
+  const local = store.rememberShare(share);
+  store.rememberShare(second);
+  store.removeLocalFile(store.rememberShare(removed).id);
+  store.putLocalFile({ ...local, notes: "written during refresh", favorite: true });
+  const set = storage.setItem;
+  let writes = 0;
+  storage.setItem = (...args) => { writes++; return set(...args); };
+  const refreshed = { ...share, lastAccessedAt: "2026-12-01T00:00:00.000Z" };
+  const results = new Map([[share.id, refreshed], [second.id, null], [removed.id, removed]]);
+  store.refreshLocalFileShares(results);
+  store.refreshLocalFileShares(results);
+  assert.equal(writes, 1);
+  assert.equal(store.getLocalFile(share.id).favorite, true);
+  assert.equal(store.getLocalFile(share.id).notes, "written during refresh");
+  assert.equal(store.getLocalFile(share.id).share.lastAccessedAt, refreshed.lastAccessedAt);
+  assert.equal(store.getLocalFile(second.id).status, "expired");
+  assert.equal(store.getLocalFile(removed.id), undefined);
+});

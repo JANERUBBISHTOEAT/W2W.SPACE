@@ -1,3 +1,4 @@
+import { readBoundedForm } from "~/utils/request-body.server";
 import {
   type ActionFunctionArgs,
   redirect,
@@ -7,7 +8,7 @@ import {
 import { createLocalFile } from "~/utils/files.local";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const formData = await request.formData();
+  const formData = await readBoundedForm(request);
   const type = formData.get("type") as string;
 
 

@@ -176,6 +176,13 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     await redis.pexpire(`w2w:v2:token:${created.token}`, 10000);
     const before = await redis.pttl(key);
     await request(`/api/files?shareId=${created.shareId}`);
+    const missing = "01".repeat(20);
+    const batch = await request(`/api/files?ids=${missing},${created.shareId}`);
+    assert.equal(batch.status, 200);
+    const { shares } = await batch.json();
+    assert.equal(shares[0], null);
+    assert.equal(shares[1].id, created.shareId);
+    assert.equal((await request("/api/files?ids=invalid")).status, 400);
     await request(`/files/${created.shareId}`, undefined, { Purpose: "prefetch" });
     await request(dataPath("/", "root"));
     assert((await redis.pttl(key)) <= before);
@@ -208,7 +215,7 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal(saved.token, created.token);
     assert.equal(saved.title, "共享标题");
     assert.equal(saved.language, "python");
-    assert.deepEqual(Object.keys(saved).sort(), ["content", "id", "language", "lastAccessedAt", "title", "token"]);
+    assert.deepEqual(Object.keys(saved).sort(), ["content", "contentVersion", "id", "language", "lastAccessedAt", "title", "token"]);
     assert.equal(saved.draft, undefined);
     response = await first(`/token/${created.token}`);
     assert.equal(response.headers.get("location"), text.path);

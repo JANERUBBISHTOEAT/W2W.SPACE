@@ -1,3 +1,4 @@
+import { readBoundedForm } from "~/utils/request-body.server";
 import "@fortawesome/fontawesome-free/css/all.min.css";
 import {
   type LinksFunction,
@@ -21,8 +22,8 @@ import appStyles from "~/styles/app.css?url";
 import textEditorStyles from "~/styles/text-editor.css?url";
 import sidebarStyles from "~/styles/sidebar.css?url";
 import "sonner/dist/styles.css";
-import { useEffect } from "react";
-import { getLocalFile, putLocalFile, useLocalFiles } from "~/utils/files.local";
+import { useEffect, useRef } from "react";
+import { refreshLocalFileShares, useLocalFiles } from "~/utils/files.local";
 import type { PublicShare } from "~/utils/files.local";
 import { setTextAvailability, useLocalTexts } from "~/utils/texts.local";
 import { getTextTitle } from "~/utils/text-title";
@@ -39,7 +40,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const form = await request.formData();
+  const form = await readBoundedForm(request);
   if (form.get("type") === "text") {
     const { createEmptyText } = await import("~/utils/text.server");
     const text = await createEmptyText();
@@ -53,20 +54,39 @@ export default function App() {
   const files = useLocalFiles();
   const texts = useLocalTexts();
   const shareIds = [...new Set(files.flatMap((file) => file.shareId ? [file.shareId] : []))].sort().join(",");
+  const checkedFiles = useRef(new Set<string>());
   useEffect(() => {
-    let cancelled = false;
-    for (const shareId of shareIds.split(",").filter(Boolean)) {
-      void fetch(`/api/files?shareId=${encodeURIComponent(shareId)}`)
-        .then(async (response) => {
-          const result: { share?: PublicShare | null } = await response.json();
-          if (cancelled) return;
-          const file = getLocalFile(shareId);
-          if (!file) return;
-          if (response.ok && result.share) putLocalFile({ ...file, share: result.share, status: undefined });
-          else if (response.status === 404 || response.status === 410) putLocalFile({ ...file, status: "expired" });
-        }).catch(() => {});
+    const ids = shareIds.split(",").filter(id => /^[a-f0-9]{40}$/.test(id));
+    const present = new Set(ids);
+    for (const id of checkedFiles.current) if (!present.has(id)) checkedFiles.current.delete(id);
+    const controller = new AbortController();
+    async function refresh() {
+      const pending = ids.filter(id => !checkedFiles.current.has(id));
+      const results = new Map<string, PublicShare | null>();
+      for (let start = 0; start < pending.length; start += 40) {
+        const batch = pending.slice(start, start + 40);
+        try {
+          const response = await fetch(`/api/files?ids=${batch.join(",")}`, { signal: controller.signal });
+          if (!response.ok) continue;
+          const { shares }: { shares: (PublicShare | null)[] } = await response.json();
+          if (!Array.isArray(shares) || shares.length !== batch.length) continue;
+          shares.forEach((share, i) => {
+            if (share === null || share?.id === batch[i]) results.set(batch[i], share);
+          });
+        } catch { /* Network failures leave cached availability intact. */ }
+        if (controller.signal.aborted) return;
+      }
+      if (!controller.signal.aborted && results.size) {
+        refreshLocalFileShares(results);
+        for (const id of results.keys()) checkedFiles.current.add(id);
+      }
     }
-    return () => { cancelled = true; };
+    void refresh();
+    window.addEventListener("online", refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", refresh);
+    };
   }, [shareIds]);
   const textIds = texts.map(({ id }) => id).sort().join(",");
   useEffect(() => {

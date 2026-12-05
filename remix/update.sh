@@ -361,18 +361,20 @@ if [[ $action == rollback ]]; then
     emit_result -1 || fail 'Could not identify the owned rollback record.'
   fi
   recovery_container=$(docker compose ps -q remix)
-  [[ -n $recovery_container ]] || fail 'The running app is required before coordinated rollback.'
-  recovery_image=$(docker inspect --format '{{.Image}}' "$recovery_container")
-  [[ $recovery_image =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Invalid current runtime image ID.'
-  recovery_reference=$(runtime_reference "$recovery_container" "$recovery_image")
-  recovery_revision=$(docker image inspect --format '{{with .Config.Labels}}{{index . "org.opencontainers.image.revision"}}{{end}}' "$recovery_image")
-  recovery_legacy=false
-  [[ $recovery_revision =~ ^[0-9a-f]{40}$ ]] || recovery_legacy=true
+  if [[ -n $recovery_container ]]; then
+    recovery_image=$(docker inspect --format '{{.Image}}' "$recovery_container")
+    [[ $recovery_image =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Invalid current runtime image ID.'
+    recovery_reference=$(runtime_reference "$recovery_container" "$recovery_image")
+    recovery_revision=$(docker image inspect --format '{{with .Config.Labels}}{{index . "org.opencontainers.image.revision"}}{{end}}' "$recovery_image")
+    recovery_legacy=false
+    [[ $recovery_revision =~ ^[0-9a-f]{40}$ ]] || recovery_legacy=true
+  fi
   if rollback_record "$3"; then
     :
   else
     rollback_status=$?
     [[ $rollback_status == 2 ]] || fail 'Rollback prerequisites or record update failed; inspect the release record before recovery.'
+    [[ -n $recovery_container ]] || fail 'Rollback failed. No application was running before rollback. Retain the record and inspect the selected image before retrying.'
     printf 'Rollback failed; attempting to restore the pre-rollback application and its default image.\n' >&2
     if select_and_verify "$recovery_reference" "$recovery_image" "$recovery_revision" "$recovery_legacy"; then
       printf 'rollback-failed-restored\n' > "$3/status"

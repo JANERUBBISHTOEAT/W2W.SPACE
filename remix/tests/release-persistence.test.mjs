@@ -44,13 +44,17 @@ if (args[0] === 'compose') {
       redis: { image: state.redisID, volumes: ['retained-data:/data'] },
       proxy: { image: 'retained-proxy', environment: { HTTPS_METHOD: 'noredirect' } }
     }}));
-  } else if (args[1] === 'ps') output(args.at(-1) === 'redis' ? 'fixture-redis' : 'fixture-app');
+  } else if (args[1] === 'ps') {
+    if (args.at(-1) === 'redis') output('fixture-redis');
+    else if (state.containerStatus === 'running' || (args.includes('--all') && state.containerStatus === 'stopped')) output('fixture-app');
+  }
   else if (args[1] === 'up') {
     const image = selected();
     state.selections.push({ image, override: process.env.W2W_IMAGE !== undefined, up: true });
     save();
     if (state.failUp && imageID(image) === state.targetID) process.exit(1);
     if (state.failRollbackUp && imageID(image) === state.previousID && state.activeImage === state.targetID) process.exit(1);
+    state.containerStatus = 'running';
     state.activeImage = imageID(image);
     state.activeRef = image;
     save();
@@ -81,7 +85,7 @@ async function fixture(t, options = {}) {
   const statePath = join(directory, "docker-state.json");
   await writeFile(statePath, JSON.stringify({
     previousID, targetID, redisID, staleRef, previousRef, targetRef, previousRevision, revision,
-    activeImage: previousID, activeRef: previousRef, commands: [], selections: [], ...options,
+    containerStatus: "running", activeImage: previousID, activeRef: previousRef, commands: [], selections: [], ...options,
   }));
   await writeFile(join(binaryDirectory, "docker"), dockerFixture, { mode: 0o700 });
   await writeFile(join(composeDirectory, ".env"), originalEnv, { mode: 0o600 });
@@ -99,6 +103,10 @@ async function fixture(t, options = {}) {
     run,
     release: () => run("release", targetRef, revision),
     state: async () => JSON.parse(await readFile(statePath, "utf8")),
+    setContainerStatus: async (containerStatus) => {
+      const state = JSON.parse(await readFile(statePath, "utf8"));
+      await writeFile(statePath, JSON.stringify({ ...state, containerStatus }));
+    },
     env: () => readFile(join(composeDirectory, ".env"), "utf8"),
     record: async () => join(stateDirectory, (await readdir(stateDirectory)).find((name) => name.startsWith("release-"))),
   };
@@ -160,6 +168,33 @@ test("failed explicit rollback restores its actual pre-rollback runtime and dura
   assert.equal(await app.env(), originalEnv.replace(staleRef, targetRef));
   assert.equal((await app.state()).activeImage, targetID);
   assert.equal(await readFile(join(await app.record(), "status"), "utf8"), "rollback-failed-restored\n");
+});
+
+for (const containerStatus of ["stopped", "absent"]) {
+  test(`rollback restores the recorded image when the application container is ${containerStatus}`, platform, async (t) => {
+    const app = await fixture(t);
+    assert.equal((await app.release()).code, 0);
+    await app.setContainerStatus(containerStatus);
+    const rolledBack = await app.run("rollback", await app.record());
+    assert.equal(rolledBack.code, 0, rolledBack.stderr);
+    assert.equal(await app.env(), originalEnv.replace(staleRef, previousRef));
+    const state = await app.state();
+    assert.equal(state.activeImage, previousID);
+    assert.equal(state.containerStatus, "running");
+    assert.equal(await readFile(join(await app.record(), "status"), "utf8"), "rolled-back\n");
+  });
+}
+
+test("failed rollback with no running app retains the failed record for recovery", platform, async (t) => {
+  const app = await fixture(t, { failRollbackUp: true });
+  assert.equal((await app.release()).code, 0);
+  await app.setContainerStatus("absent");
+  const record = await app.record();
+  const rolledBack = await app.run("rollback", record);
+  assert.notEqual(rolledBack.code, 0);
+  assert.match(rolledBack.stderr, /No application was running/);
+  assert.equal(await readFile(join(record, "status"), "utf8"), "rollback-failed\n");
+  assert.equal((await app.state()).containerStatus, "absent");
 });
 
 test("an invalid rollback record fails without replacing the app or its default", platform, async (t) => {

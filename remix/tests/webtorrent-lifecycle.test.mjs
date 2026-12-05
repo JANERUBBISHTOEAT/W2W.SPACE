@@ -13,6 +13,7 @@ const { outputFiles } = await build({
   bundle: true,
   write: false,
   platform: "browser",
+  define: { "import.meta.url": JSON.stringify("https://test.invalid/transfer.js") },
   format: "cjs",
   plugins: [{
     name: "browser-module-boundaries",
@@ -92,6 +93,7 @@ function fixture(client = new FakeClient()) {
   const toastCalls = [];
   const downloads = [];
   const blobURLs = [];
+  const revokedURLs = [];
   const timers = new Map();
   let timerID = 0;
   const context = vm.createContext({
@@ -103,12 +105,17 @@ function fixture(client = new FakeClient()) {
       (...args) => toastCalls.push({ kind, args }),
     ])),
     URLSearchParams,
-    URL: {
-      createObjectURL(blob) {
+    Worker: class {
+      postMessage({ files }) { queueMicrotask(() => this.onmessage({ data: { hash: files[0].hash } })); }
+      terminate() {}
+    },
+    URL: class extends URL {
+      static createObjectURL(blob) {
         const url = `blob:test-${blobURLs.length + 1}`;
         blobURLs.push({ blob, url });
         return url;
-      },
+      }
+      static revokeObjectURL(url) { revokedURLs.push(url); }
     },
     document: {
       createElement(tag) {
@@ -135,6 +142,7 @@ function fixture(client = new FakeClient()) {
     toastCalls,
     downloads,
     blobURLs,
+    revokedURLs,
     timers,
   };
 }
@@ -217,6 +225,47 @@ test("synchronous seed failure immediately clears preparation and its timeout", 
   assert.equal(timers.size, 0);
 });
 
+test("mismatched files are refused before any live client exists, and correct files can hash slowly", async () => {
+  const { api, client, context, timers } = fixture();
+  await assert.rejects(api.seedFile({ hash: "a".repeat(40) }, undefined, { expectedInfoHash: hash }), /originally shared file/);
+  assert.equal(context.clientConstructions, 0);
+  assert.equal(client.seedCalls.length, 0);
+  const pending = new FakeTorrent();
+  let finish;
+  client.seedImplementation = (_file, callback) => {
+    finish = () => { pending.done = true; callback(pending); };
+    return pending;
+  };
+  const operation = api.seedFile({ hash }, undefined, { expectedInfoHash: hash });
+  await setImmediate();
+  for (const timer of timers.values()) timer.callback();
+  assert.equal(pending.destroyed, false);
+  assert.equal(api.getTransferSnapshot().preparing, 1);
+  finish();
+  assert.equal(await operation, pending);
+});
+
+test("a known wrong file never enters the active client's seed path", async () => {
+  const { api, client } = fixture();
+  const active = await api.receiveFile(magnet);
+  await assert.rejects(api.seedFile({ hash }, undefined, { expectedInfoHash: "a".repeat(40) }), /originally shared file/);
+  assert.equal(client.seedCalls.length, 0);
+  assert.equal(active.destroyed, false);
+});
+
+test("explicit cancellation ends preparation and destroys only the pending seed", async () => {
+  const { api, client } = fixture();
+  const pending = new FakeTorrent();
+  client.seedImplementation = () => pending;
+  const controller = new AbortController();
+  const operation = api.seedFile({}, undefined, { signal: controller.signal });
+  await setImmediate();
+  controller.abort(new Error("Cancelled"));
+  await assert.rejects(operation, /Cancelled/);
+  assert.equal(pending.destroyCalls, 1);
+  assert.equal(api.getTransferSnapshot().preparing, 0);
+});
+
 test("a duplicate seed returning an incomplete download rejects without interrupting it", { timeout: 5000 }, async () => {
   const { api, client, timers } = fixture();
   const downloading = await api.receiveFile(magnet);
@@ -290,4 +339,31 @@ test("retrying a failed save keeps successful files and retries only missing fil
   assert.equal(retriedReads, 2);
   assert.deepEqual(downloads.map((file) => file.name), ["first.txt", "second.txt"]);
   assert.equal(api.getTransferSnapshot().files.length, 2);
+});
+
+test("forgetting an active receive prevents its late blob read from recreating links", async () => {
+  const { api, client, downloads, blobURLs, revokedURLs } = fixture();
+  let release;
+  const firstBlob = new Promise(resolve => { release = resolve; });
+  let reads = 0;
+  client.nextTorrent.files = [{
+    name: "example.txt",
+    blob: () => ++reads === 1 ? firstBlob : Promise.resolve(new Blob(["example"])),
+  }];
+  const torrent = await api.receiveFile(magnet);
+  torrent.done = true;
+  torrent.emit("done");
+  await api.forgetReceivedFile(hash);
+  await api.receiveFile(magnet);
+  release(new Blob(["obsolete"]));
+  await setImmediate();
+  assert.equal(reads, 2);
+  assert.equal(downloads.length, 1);
+  assert.equal(blobURLs.length, 1);
+  assert.equal(api.getTransferSnapshot().files[0].shareId, hash);
+
+  await api.forgetReceivedFile(hash);
+  assert.deepEqual(revokedURLs, [blobURLs[0].url]);
+  assert.equal(api.getTransferSnapshot().files.length, 0);
+  assert.equal(torrent.destroyed, false);
 });

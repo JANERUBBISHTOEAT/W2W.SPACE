@@ -1,14 +1,23 @@
+import { readBoundedForm } from "~/utils/request-body.server";
 import { type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
-import { accessShare, getShare, publishShare, ShareValidationError } from "~/utils/share.server";
+import { accessShare, getFileShares, getShare, publishShare, ShareValidationError } from "~/utils/share.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const shareId = new URL(request.url).searchParams.get("shareId");
+  const params = new URL(request.url).searchParams;
+  if (params.has("ids")) {
+    const ids = (params.get("ids") ?? "").split(",");
+    if (ids.length > 40 || ids.some(id => !/^[a-f0-9]{40}$/.test(id))) {
+      return Response.json({ error: "Invalid file identifiers" }, { status: 400 });
+    }
+    return Response.json({ shares: await getFileShares(ids) }, { headers: { "Cache-Control": "no-store" } });
+  }
+  const shareId = params.get("shareId");
   const share = shareId ? await getShare(shareId) : null;
   return Response.json({ share }, { status: share ? 200 : 404, headers: { "Cache-Control": "no-store" } });
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const form = await request.formData();
+  const form = await readBoundedForm(request);
   if (form.get("intent") === "access") {
     const id = form.get("shareId");
     const share = typeof id === "string" ? await accessShare(id) : null;

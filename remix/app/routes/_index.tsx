@@ -1,3 +1,4 @@
+import { readBoundedForm } from "~/utils/request-body.server";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import {
   type ActionFunctionArgs,
@@ -32,7 +33,7 @@ interface HomeActionData {
 }
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const formData = await request.formData();
+  const formData = await readBoundedForm(request);
   const intent = formData.get("intent");
 
   if (intent === "acquireMagnet") {
@@ -40,7 +41,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     if (typeof token !== "string" || !token) {
       return data({ error: "Token is required" }, { status: 400 });
     }
-    const result = await resolveToken(token, true);
+    const result = await resolveToken(token, true, true);
     if (result?.type === "text") {
       return data({ intent, textId: result.share.id, magnet: null, type: "text" });
     }
@@ -107,7 +108,7 @@ export default function Index() {
         const hash = new URLSearchParams(value.slice(value.indexOf("?") + 1)).getAll("xt")
           .find((part) => /^urn:btih:/i.test(part))?.slice(9);
         const previousFile = hash ? getLocalFile(normalizeInfoHash(hash)) : undefined;
-        await receiveFile(value, (torrent) => {
+        await receiveFile(value, (torrent, isCurrent) => {
           // Publish only once real torrent metadata is available. An infoHash-
           // only magnet must not freeze blank metadata into an immutable share.
           const body = new URLSearchParams({
@@ -121,7 +122,7 @@ export default function Index() {
               if (!response.ok || !result.share) throw new Error(result.error || "Could not save this share");
               // Removing a known personal record while peers are unavailable
               // must not be undone by delayed torrent metadata.
-              if (!previousFile || getLocalFile(previousFile.id)) {
+              if (isCurrent() && (!previousFile || getLocalFile(previousFile.id))) {
                 rememberShare(result.share, "receive");
                 void rememberTorrentBackup(torrent);
               }
