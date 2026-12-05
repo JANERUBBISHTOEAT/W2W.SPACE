@@ -93,7 +93,7 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
         const localFile = rememberShare(result.share, "seed", savedFile.id);
         try {
           await saveBackup("file", result.share.id, {
-            name: readyTorrent.name, entries: [{ name: readyTorrent.name, blob: selectedFile }],
+            name: readyTorrent.name, torrentFile: readyTorrent.torrentFile, entries: [{ name: readyTorrent.name, blob: selectedFile }],
           });
           keepBackedUpFileInList(localFile);
         } catch { toast.error("The file was shared, but this browser could not save a backup."); }

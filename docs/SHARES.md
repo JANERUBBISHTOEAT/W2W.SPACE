@@ -92,6 +92,13 @@ can retain its content-based URL, but the prior short token is not guaranteed.
 Other peers still need an online seed, and file bytes are not uploaded to the
 central server. An unsuccessful restore leaves the existing local copy in place.
 
+New file backups include the original torrent metadata. Reseeding checks the
+local bytes against its piece hashes offline, then serves the original directory
+layout and infoHash, including for magnets created by other BitTorrent clients.
+Older backups contain only names, paths and bytes. Restoring those backups
+rebuilds a torrent, which can have a different infoHash if the original used
+custom piece sizes or other metadata.
+
 ## API examples
 
 No session cookie is needed. Replace the example infoHash with a real torrent's

@@ -1,4 +1,4 @@
-export async function verifySeed(input: File | File[], name: string | undefined, expected: string, signal?: AbortSignal) {
+export async function verifySeed(input: File | File[], name: string | undefined, expected: string, signal?: AbortSignal, torrentFile?: Uint8Array) {
   signal?.throwIfAborted();
   const worker = new Worker(new URL("./verify-seed.worker.js", import.meta.url), { type: "module" });
   const files = Array.isArray(input) ? input : [input];
@@ -14,7 +14,7 @@ export async function verifySeed(input: File | File[], name: string | undefined,
         else if (data.hash !== expected) reject(new Error("Please select the originally shared file."));
         else resolve();
       };
-      worker.postMessage({ files, paths, name });
+      worker.postMessage({ files, paths, name, expected, torrentFile });
     });
   } finally {
     if (cancel) signal?.removeEventListener("abort", cancel);
