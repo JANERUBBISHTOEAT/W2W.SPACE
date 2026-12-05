@@ -89,12 +89,23 @@ export function deleteBackup(kind: Kind, id: string) {
   });
 }
 /** Undo must not replace a backup that another tab has already recreated. */
-export function restoreFileBackupIfMissing(id: string, backup: FileBackup) {
+export function restoreFileBackupIfMissing(id: string, backup: FileBackup, isCurrent?: () => boolean) {
   return transaction("readwrite", store => {
     const key = `file:${id}`;
     const existing = store.getKey(key);
     existing.onsuccess = () => {
-      if (existing.result === undefined) store.add(backup, key);
+      if (existing.result === undefined && (!isCurrent || isCurrent())) store.add(backup, key);
+    };
+    return existing;
+  });
+}
+// Check history after this transaction reaches the head of the write queue.
+export function deleteRetiredFileBackup(id: string, isRetired: () => boolean) {
+  return transaction("readwrite", store => {
+    const key = `file:${id}`;
+    const existing = store.getKey(key);
+    existing.onsuccess = () => {
+      if (existing.result !== undefined && isRetired()) store.delete(key);
     };
     return existing;
   });

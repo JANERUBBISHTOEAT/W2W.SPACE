@@ -69,7 +69,7 @@ export function putLocalFile(file: LocalFile): LocalFile {
   return file;
 }
 
-function withFileHistoryLock<T>(change: () => T): Promise<T> {
+export function withFileHistoryLock<T>(change: () => T | Promise<T>): Promise<T> {
   return typeof navigator !== "undefined" && navigator.locks
     ? navigator.locks.request(LOCAL_FILES_KEY, change)
     : Promise.resolve().then(change);
@@ -205,7 +205,7 @@ export function useLocalFile(id: string) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [confirmed, setConfirmed] = useState<{ route: string; share: PublicShare; historyUnavailable: boolean }>();
-  const [expiredId, setExpiredId] = useState<string>();
+  const [missing, setMissing] = useState<{ route: string; snapshot?: LocalFile }>();
   const mountedEntry = useRef<{ id: string; observed: boolean; present: boolean }>();
   const hasEntry = Boolean(file);
   const [recheck, setRecheck] = useState(0);
@@ -225,7 +225,7 @@ export function useLocalFile(id: string) {
     let cancelled = false;
     setLoading(true);
     setError(undefined);
-    setExpiredId(undefined);
+    setMissing(undefined);
     setConfirmed(undefined);
     const local = getLocalFile(id);
     const shareId = local?.shareId || (/^[a-f0-9]{40}$/i.test(id) ? id.toLowerCase() : undefined);
@@ -259,10 +259,10 @@ export function useLocalFile(id: string) {
         }
       }
       else if (response.status === 404 || response.status === 410) {
-        if (current) putLocalFile({ ...current, status: "expired" });
-        else {
-          setExpiredId(id);
-          setError("This share has expired or could not be found.");
+        setMissing({ route: id, snapshot: current });
+        if (current && current.status !== "expired") {
+          try { putLocalFile({ ...current, status: "expired" }); }
+          catch { /* The confirmed expiry still applies when the cache is full. */ }
         }
       } else setError("Could not load this share. Please try again.");
     }).catch(() => {
@@ -272,7 +272,7 @@ export function useLocalFile(id: string) {
   }, [id, recheck]);
   const verified = confirmed?.route === id ? confirmed : undefined;
   return {
-    file, loading, error, expired: expiredId === id,
+    file, loading, error, expired: missing?.route === id && sameShareSnapshot(file, missing.snapshot),
     verifiedShare: verified?.share,
     publicShare: verified?.historyUnavailable ? verified.share : undefined,
     refresh: () => setRecheck(value => value + 1),
