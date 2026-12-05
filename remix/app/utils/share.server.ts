@@ -22,7 +22,7 @@ export type FileShare = SharedRecord & {
   size: number;
   type: string;
 };
-export type TextShare = SharedRecord & { content: string; contentVersion?: string; title?: string; language?: TextLanguage; draft?: true };
+export type TextShare = SharedRecord & { content: string; contentVersion?: string; revision?: number; title?: string; language?: TextLanguage; draft?: true };
 export type FileMetadata = { magnet: string; filename?: string; size?: number; type?: string };
 
 export class ShareValidationError extends Error {}
@@ -167,6 +167,9 @@ if mode == 'edit' then
     if patch.title == '' then record.title = nil else record.title = patch.title end
   end
   if patch.language then record.language = patch.language end
+  -- Body, filename and language belong to a single backup snapshot. Redis
+  -- orders all successful saves, including those from different clients.
+  record.revision = (record.revision or 0) + 1
   record.draft = nil
 end
 local encoded = renew(KEYS[1], record)
