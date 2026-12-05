@@ -165,11 +165,11 @@ test("download links remain available when views unsubscribe and return", () => 
   const unsubscribe = state.subscribe(() => {});
   state.addFile("report", "report.txt", "blob:report");
   unsubscribe();
-  state.addFile("photo", "photo.png", "blob:photo");
+  state.addFile("photo", "photo.png", "blob:photo", "album/photo.png");
 
   assert.deepEqual(state.snapshot().files, [
     { shareId: "report", name: "report.txt", url: "blob:report" },
-    { shareId: "photo", name: "photo.png", url: "blob:photo" },
+    { shareId: "photo", name: "photo.png", url: "blob:photo", path: "album/photo.png" },
   ]);
 });
 
