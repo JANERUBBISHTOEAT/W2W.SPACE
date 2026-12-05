@@ -208,7 +208,7 @@ test("production HTTP workflows and anonymous shares", { timeout: 60000 }, async
     assert.equal(saved.token, created.token);
     assert.equal(saved.title, "共享标题");
     assert.equal(saved.language, "python");
-    assert.deepEqual(Object.keys(saved).sort(), ["content", "id", "language", "lastAccessedAt", "title", "token"]);
+    assert.deepEqual(Object.keys(saved).sort(), ["content", "contentVersion", "id", "language", "lastAccessedAt", "title", "token"]);
     assert.equal(saved.draft, undefined);
     response = await first(`/token/${created.token}`);
     assert.equal(response.headers.get("location"), text.path);

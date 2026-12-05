@@ -103,3 +103,46 @@ test("a custom text title survives reload and does not change the body or token"
     assert.equal((await getTextShare(text.id)).content, body);
   `);
 });
+
+test("body revisions reject stale writers and metadata patches preserve newer content", async (t) => {
+  const run = await storageCases(t);
+  await run(`
+    const original = await createTextShare('old');
+    const updated = await editTextShare(original.id, 'new', undefined, undefined, '0');
+    assert.ok(updated.contentVersion);
+    const renamed = await editTextShare(original.id, undefined, 'renamed', undefined, '0');
+    assert.equal(renamed.content, 'new');
+    assert.equal(renamed.contentVersion, updated.contentVersion);
+    await assert.rejects(() => editTextShare(original.id, 'stale', undefined, undefined, '0'), /changed/);
+    assert.equal((await getTextShare(original.id)).content, 'new');
+    assert.equal((await editTextShare(original.id, '', undefined, undefined, updated.contentVersion)).content, '');
+  `);
+});
+
+test("legacy v2 data upgrades on touch and subsequent touches renew without setting the full record", async (t) => {
+  const run = await storageCases(t);
+  await run(`
+    const body = 'x'.repeat(1024 * 1024);
+    const existing = await createTextShare(body);
+    const recordKey = key('text', existing.id);
+    const legacy = { content: body, id: existing.id, token: existing.token, lastAccessedAt: '2020-01-01T00:00:00.000Z' };
+    await redis.set(recordKey, JSON.stringify(legacy), 'PX', 5000);
+    await redis.pexpire(tokenKey(existing.token), 5000);
+    assert.deepEqual(await resolveToken(existing.token, false, true), {type:'text', share:{id:existing.id}});
+    assert.equal(await redis.get(recordKey), JSON.stringify(legacy), 'inspection cannot migrate or touch');
+    assert.equal(await utilities.touchTextShare(existing.id), true);
+    const commandCount = async (name) => {
+      const stats = await redis.info('commandstats');
+      return Number(stats.split('cmdstat_' + name + ':calls=')[1]?.split(',')[0] || 0);
+    };
+    const writes = await commandCount('set');
+    await wait(5);
+    assert.deepEqual(await resolveToken(existing.token, true, true), {type:'text', share:{id:existing.id}});
+    assert.equal(await commandCount('set'), writes, 'touch must not rewrite the complete value or token');
+    const updated = JSON.parse(await redis.get(recordKey));
+    assert.equal(updated.content, body);
+    assert.equal(updated.token, existing.token);
+    assert(updated.lastAccessedAt > legacy.lastAccessedAt);
+    assert(Math.abs(await redis.pttl(recordKey) - await redis.pttl(tokenKey(existing.token))) < 50);
+  `);
+});

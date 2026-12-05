@@ -1,3 +1,4 @@
+import { readBoundedForm } from "~/utils/request-body.server";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import {
   type ActionFunctionArgs,
@@ -32,7 +33,7 @@ interface HomeActionData {
 }
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const formData = await request.formData();
+  const formData = await readBoundedForm(request);
   const intent = formData.get("intent");
 
   if (intent === "acquireMagnet") {
@@ -40,7 +41,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     if (typeof token !== "string" || !token) {
       return data({ error: "Token is required" }, { status: 400 });
     }
-    const result = await resolveToken(token, true);
+    const result = await resolveToken(token, true, true);
     if (result?.type === "text") {
       return data({ intent, textId: result.share.id, magnet: null, type: "text" });
     }

@@ -1,8 +1,9 @@
+import { readBoundedForm } from "~/utils/request-body.server";
 import { type ActionFunctionArgs } from "react-router";
 import { publishShare, resolveToken, ShareValidationError } from "~/utils/share.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const form = await request.formData();
+  const form = await readBoundedForm(request);
   const intent = form.get("intent");
   try {
     if (intent === "acquireToken") {
@@ -16,7 +17,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     if (intent === "acquireMagnet") {
       const token = form.get("token");
       if (typeof token !== "string" || !/^\d{1,6}$/.test(token)) throw new ShareValidationError("A token of 1–6 digits is required");
-      const result = await resolveToken(token, true);
+      const result = await resolveToken(token, true, true);
       if (!result) return Response.json({ intent, type: null, magnet: null, token });
       if (result.type === "text") return Response.json({ intent, type: "text", textId: result.share.id, magnet: null, token });
       const { share } = result;

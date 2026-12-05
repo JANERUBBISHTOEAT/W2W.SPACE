@@ -1,3 +1,4 @@
+import { readBoundedForm } from "~/utils/request-body.server";
 import "@fortawesome/fontawesome-free/css/all.min.css";
 import {
   type LinksFunction,
@@ -39,7 +40,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const form = await request.formData();
+  const form = await readBoundedForm(request);
   if (form.get("type") === "text") {
     const { createEmptyText } = await import("~/utils/text.server");
     const text = await createEmptyText();

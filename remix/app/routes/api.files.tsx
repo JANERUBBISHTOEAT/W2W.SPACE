@@ -1,3 +1,4 @@
+import { readBoundedForm } from "~/utils/request-body.server";
 import { type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
 import { accessShare, getShare, publishShare, ShareValidationError } from "~/utils/share.server";
 
@@ -8,7 +9,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const form = await request.formData();
+  const form = await readBoundedForm(request);
   if (form.get("intent") === "access") {
     const id = form.get("shareId");
     const share = typeof id === "string" ? await accessShare(id) : null;
