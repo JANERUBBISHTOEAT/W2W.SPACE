@@ -7,19 +7,19 @@ const { outputFiles } = buildSync({
   entryPoints: [fileURLToPath(new URL("../app/utils/request-body.server.ts", import.meta.url))],
   bundle: true, write: false, platform: "node", format: "esm",
 });
-const { readBoundedBody, readBoundedForm, readTextSaveForm } = await import(
+const { readBoundedBody, readBoundedForm, readFileShareForm, readTextSaveForm } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].text).toString("base64")
 );
 
-test("wire limit counts chunked bytes and cancels at the first excess chunk", async () => {
-  let cancelled = false;
+test("wire limit counts chunked bytes and stops pulling at the first excess chunk", async () => {
+  let pulls = 0;
   const body = new ReadableStream({
-    pull(controller) { controller.enqueue(new Uint8Array([1, 2])); },
-    cancel() { cancelled = true; },
-  });
+    pull(controller) { pulls++; controller.enqueue(new Uint8Array([1, 2])); },
+  }, { highWaterMark: 0 });
   const request = new Request("http://localhost", { method: "POST", body, duplex: "half" });
   await assert.rejects(readBoundedBody(request, 3), error => error.status === 413);
-  assert.equal(cancelled, true);
+  assert.equal(pulls, 2);
+  assert.equal(body.locked, false);
   const over = new Request("http://localhost", { method: "POST", body: "a", headers: { "Content-Length": "99" } });
   await assert.rejects(readBoundedBody(over, 5), error => error.status === 413);
 });
@@ -38,4 +38,12 @@ test("bounded form decoding preserves URL encoding and multipart boundaries", as
     method: "POST", body: "not a multipart form", headers: { "Content-Type": "multipart/form-data" },
   });
   await assert.rejects(readBoundedForm(invalid), error => error.status === 400);
+});
+
+test("publishing forms retain a wire cap for both encodings", async () => {
+  for (const fields of [new URLSearchParams(), new FormData()]) {
+    fields.set("magnet", "x".repeat(128 * 1024));
+    const request = new Request("http://localhost", { method: "POST", body: fields });
+    await assert.rejects(readFileShareForm(request), error => error.status === 413);
+  }
 });

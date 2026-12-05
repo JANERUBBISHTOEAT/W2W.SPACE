@@ -1,6 +1,6 @@
-import { readBoundedForm } from "~/utils/request-body.server";
+import { readFileShareForm } from "~/utils/request-body.server";
 import { type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
-import { accessShare, getFileShares, getShare, publishShare, ShareValidationError } from "~/utils/share.server";
+import { accessShare, getFileShares, getShare, verifyShareToken, publishShare, ShareValidationError } from "~/utils/share.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const params = new URL(request.url).searchParams;
@@ -13,11 +13,14 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   }
   const shareId = params.get("shareId");
   const share = shareId ? await getShare(shareId) : null;
+  if (share && params.get("verify") === "1" && !await verifyShareToken("file", share.id, share.token)) {
+    return Response.json({ share: null }, { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
   return Response.json({ share }, { status: share ? 200 : 404, headers: { "Cache-Control": "no-store" } });
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const form = await readBoundedForm(request);
+  const form = await readFileShareForm(request);
   if (form.get("intent") === "access") {
     const id = form.get("shareId");
     const share = typeof id === "string" ? await accessShare(id) : null;

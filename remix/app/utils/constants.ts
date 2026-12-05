@@ -72,4 +72,6 @@ export const fileIconMap: Record<string, string> = {
 
 // Size limits
 export const TEXT_MAX_SIZE = 10 * 1024 * 1024; // 10MB for text content
+// Encoded display names, tracker URLs and web seeds share this URI budget.
+export const MAGNET_MAX_SIZE = 16 * 1024;
 export const FIELD_MAX_SIZE = 1024; // 1KB for other fields (title, token, filename, notes, etc.)

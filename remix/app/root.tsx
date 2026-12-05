@@ -2,16 +2,13 @@ import { readBoundedForm } from "~/utils/request-body.server";
 import "@fortawesome/fontawesome-free/css/all.min.css";
 import {
   type LinksFunction,
-  type LoaderFunctionArgs,
   type ActionFunctionArgs,
-  data,
   redirect,
   Links,
   Meta,
   Outlet,
   Scripts,
   ScrollRestoration,
-  useLoaderData,
   useMatches,
   useNavigation,
 } from "react-router";
@@ -34,11 +31,6 @@ export const links: LinksFunction = () => [
   { rel: "stylesheet", href: sidebarStyles },
 ];
 
-export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const q = new URL(request.url).searchParams.get("q");
-  return data({ q });
-};
-
 export const action = async ({ request }: ActionFunctionArgs) => {
   const form = await readBoundedForm(request);
   if (form.get("type") === "text") {
@@ -50,7 +42,6 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 };
 
 export default function App() {
-  const { q } = useLoaderData<typeof loader>();
   const files = useLocalFiles();
   const texts = useLocalTexts();
   const shareIds = [...new Set(files.flatMap((file) => file.shareId ? [file.shareId] : []))].sort().join(",");
@@ -127,12 +118,9 @@ export default function App() {
       window.removeEventListener("online", retryOnline);
     };
   }, [textIds]);
-  const query = q?.toLowerCase();
   const allItems = [
-    ...files.filter((file) => !query || `${file.displayName} ${file.notes} ${file.share?.token || ""}`.toLowerCase().includes(query))
-      .map((file) => ({ kind: "file" as const, record: file })),
-    ...texts.filter((text) => !query || `${text.title} ${text.token}`.toLowerCase().includes(query))
-      .map((text) => ({ kind: "text" as const, record: text })),
+    ...files.map((file) => ({ kind: "file" as const, record: file })),
+    ...texts.map((text) => ({ kind: "text" as const, record: text })),
   ].sort((a, b) => b.record.createdAt.localeCompare(a.record.createdAt));
   const matches = useMatches();
   const currentText = matches.find(match => match.id === "routes/texts.$textId");
@@ -159,7 +147,7 @@ export default function App() {
       <body>
         <Notifications />
         <TransferStatus />
-        <Sidebar items={allItems} q={q} searching={Boolean(searching)} />
+        <Sidebar items={allItems} searching={Boolean(searching)} />
         <div
           className={
             navigation.state === "loading" && !searching ? "loading" : ""

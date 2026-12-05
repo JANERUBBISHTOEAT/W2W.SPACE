@@ -3,6 +3,7 @@ import { fileURLToPath } from "url";
 import { defineConfig } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 import { config } from "dotenv";
+import { closeRejectedUpload } from "./upload-response.mjs";
 import { monacoAssetPath, monacoAssets } from "./monaco-assets.mjs";
 
 config();
@@ -16,8 +17,9 @@ export default defineConfig({
     : {},
   plugins: [
     {
-      name: "serve-monaco",
+      name: "w2w-dev-middleware",
       configureServer(server) {
+        server.middlewares.use(closeRejectedUpload);
         server.middlewares.use(monacoAssetPath, monacoAssets);
       },
     },

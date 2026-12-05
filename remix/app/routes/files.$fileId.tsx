@@ -11,8 +11,9 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
 import { fileIconMap } from "~/utils/constants";
-import { getLocalFile, keepBackedUpFileInList, updateFileDetails, rememberShare, removeLocalFile, useLocalFile, withFileHistoryLock, type PublicShare, type LocalFile } from "~/utils/files.local";
+import { copyFileToken, currentFileShare, getLocalFile, keepBackedUpFileInList, updateFileDetails, rememberShare, removeLocalFile, useLocalFile, withFileHistoryLock, type PublicShare, type LocalFile } from "~/utils/files.local";
 import { prettyBytes } from "~/utils/functions";
+import { useRestoredShare } from "~/utils/use-restored-share";
 import { deleteRetiredFileBackup, filesFromBackup, getBackup, restoreFileBackupIfMissing, takeFileBackup, useBackupAvailability } from "~/utils/share-backups";
 import { forgetReceivedFile, receiveFile, seedFile } from "~/utils/webtorrent.client";
 
@@ -46,6 +47,7 @@ async function removeBrowserCopy(entry: LocalFile) {
 export default function File() {
   const location = useLocation();
   const navigate = useNavigate();
+  const showRestored = useRestoredShare();
   const shownMessageKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const search = new URLSearchParams(location.search);
@@ -60,35 +62,6 @@ export default function File() {
 
   const { fileId } = useLoaderData<typeof loader>();
   const { file: personalFile, publicShare, verifiedShare, loading, error, expired, refresh } = useLocalFile(fileId);
-  async function currentShare() {
-    if (!verifiedShare) throw new Error("The share has not been verified.");
-    // A short code can be recycled while the detail page is still open.
-    const response = await fetch(`/api/files?shareId=${encodeURIComponent(verifiedShare.id)}`);
-    const { share } = await response.json() as { share?: PublicShare };
-    if (!response.ok || share?.id !== verifiedShare.id) {
-      refresh();
-      throw new Error("This share could not be verified. Open it again to get its current token.");
-    }
-    if (share.token !== verifiedShare.token) refresh();
-    return share;
-  }
-  const copyToken = async () => {
-    try {
-      const token = currentShare().then(share => share.token);
-      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-        // Start the clipboard write during the click for browsers requiring a user gesture.
-        await navigator.clipboard.write([new ClipboardItem({
-          "text/plain": token.then(value => new Blob([value], { type: "text/plain" })),
-        })]);
-      } else {
-        const value = await token;
-        await navigator.clipboard.writeText(value);
-      }
-      toast.success("Token copied to clipboard");
-    } catch {
-      toast.error("Could not verify and copy the token. Reopen this share and try again.");
-    }
-  };
   const removeFromList = async (entry: LocalFile) => {
     try {
       const copy = await removeBrowserCopy(entry);
@@ -154,13 +127,10 @@ export default function File() {
         toast.info("The browser record changed while restoring.");
         return;
       }
-      refresh();
-      navigate(`/files/${share.id}`);
-      if (outcome === "storage-full") {
-        toast.success("File restored and seeding. The original browser backup was kept.");
-        return;
-      }
-      toast.success("File restored and seeding. Keep this tab open.");
+      const message = outcome === "storage-full"
+        ? "File restored and seeding. The original browser backup was kept."
+        : "File restored and seeding. Keep this tab open.";
+      if (showRestored(`/files/${share.id}`, message)) refresh();
     } : undefined}
   />;
   if (!personalFile && expired) return <DeletedShare />;
@@ -180,11 +150,11 @@ export default function File() {
               className="file-title-copy"
               role="button"
               tabIndex={0}
-              onClick={copyToken}
+              onClick={() => verifiedShare && void copyFileToken(verifiedShare, refresh)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
-                  void copyToken();
+                  if (verifiedShare) void copyFileToken(verifiedShare, refresh);
                 }
               }}
             >
@@ -207,8 +177,12 @@ export default function File() {
         ) : null}
 
         <div className="file-actions">
-          {personalFile ? <>
-            <Form action="edit">
+          {verifiedShare && <button type="button" onClick={async () => {
+            try { await receiveFile((await currentFileShare(verifiedShare, refresh)).magnet); }
+            catch { toast.error("Could not receive this file. Reopen the share and try again."); }
+          }}>Receive file</button>}
+          {personalFile && <>
+            <Form action="edit" className="file-seed-action">
               <button type="submit">Seed</button>
             </Form>
 
@@ -229,10 +203,7 @@ export default function File() {
             >
               <button type="submit">Delete</button>
             </Form>
-          </> : <button type="button" onClick={async () => {
-            try { await receiveFile((await currentShare()).magnet); }
-            catch { toast.error("Could not receive this file. Reopen the share and try again."); }
-          }}>Receive file</button>}
+          </>}
         </div>
       </div>
     </div>

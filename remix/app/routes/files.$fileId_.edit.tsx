@@ -10,7 +10,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { fileIconMap, FIELD_MAX_SIZE } from "~/utils/constants";
-import { completeFilePublication, getLocalFile, removeLocalFile, updateFileDetails, takePastedFile, useLocalFile } from "~/utils/files.local";
+import { copyFileToken, completeFilePublication, getLocalFile, removeLocalFile, updateFileDetails, takePastedFile, useLocalFile } from "~/utils/files.local";
 import type { FileDetails, LocalFile, PublicShare } from "~/utils/files.local";
 import { seedFile } from "~/utils/webtorrent.client";
 import type { BrowserTorrent } from "~/utils/webtorrent.client";
@@ -21,12 +21,13 @@ export const loader = async ({ params }: LoaderFunctionArgs) => {
 
 export default function EditFile() {
   const { fileId } = useLoaderData<typeof loader>();
-  const { file, loading, error } = useLocalFile(fileId);
+  const { file, loading, error, verifiedShare, refresh } = useLocalFile(fileId);
   if (!file) return <p>{loading ? "Loading…" : error || "This file is not in this browser."}</p>;
-  return <Editor key={file.id} savedFile={file} />;
+  const share = file.status !== "expired" && verifiedShare?.id === file.shareId ? verifiedShare : undefined;
+  return <Editor key={file.id} savedFile={file} verifiedShare={share} refresh={refresh} />;
 }
 
-function Editor({ savedFile }: { savedFile: LocalFile }) {
+function Editor({ savedFile, verifiedShare, refresh }: { savedFile: LocalFile; verifiedShare?: PublicShare; refresh: () => void }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [file, setFile] = useState<File | null>(null);
@@ -38,7 +39,6 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
     editsRef.current = { ...editsRef.current, ...patch };
     setEdits(editsRef.current);
   };
-  const [token, setToken] = useState<string>();
   const [torrent, setTorrent] = useState<BrowserTorrent>();
   const [error, setError] = useState<string>();
   const seedController = useRef<AbortController>();
@@ -75,7 +75,6 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
       if (!response.ok || typeof result.token !== "string" || !result.token || !result.share) {
         throw new Error(result.error || "Could not obtain a share token");
       }
-      if (mountedRef.current) setToken(result.token);
       // Publication may finish after navigation. Keep the local record,
       // but do not resurrect a draft the user explicitly removed.
       const localFile = await completeFilePublication(result.share, savedFile.id, editsRef.current);
@@ -89,18 +88,15 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
           navigate(`/files/${localFile.shareId || localFile.id}/?message=File+saved`);
         }
       }
-      return result.token;
+      return result.share;
     }).finally(() => { seedController.current = undefined; });
     toast.promise(seedPromise, {
       loading: "Seeding...",
-      success: (shareToken) => ({
+      success: (share) => ({
         message: "File seeded! Your link is ready for sharing 🎉",
         action: {
           label: "Copy token",
-          onClick: () => navigator.clipboard.writeText(shareToken).then(
-            () => toast.success("Copied!"),
-            () => toast.error("Failed to copy"),
-          ),
+          onClick: () => { void copyFileToken(share); },
         },
       }),
       error: (error: unknown) => error instanceof Error ? error.message : "Seeding failed",
@@ -150,7 +146,7 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
     }
   };
   const magnet = torrent?.magnetURI || savedFile.share?.magnet || "";
-  const shareToken = token || savedFile.share?.token || "";
+  const shareToken = verifiedShare?.token || "";
 
   return (
     <Form key={savedFile.id} id="contact-form" method="post" onSubmit={async (event) => {
@@ -200,7 +196,7 @@ function Editor({ savedFile }: { savedFile: LocalFile }) {
         <span>Name</span>
         <input aria-label="Filename" name="fileName" value={name} onChange={(event) => changeDetails({ displayName: event.target.value })} placeholder="Filename" type="text" />
         <input aria-label="Token" name="token" value={shareToken} placeholder="Token" type="text" disabled readOnly />
-        <button id="copy-token" type="button" aria-label="Copy token" disabled={!shareToken} onClick={() => copy(shareToken)}>Copy</button>
+        <button id="copy-token" type="button" aria-label="Copy token" disabled={!shareToken} onClick={() => verifiedShare && void copyFileToken(verifiedShare, refresh)}>Copy</button>
       </p>
       <div className="file-link-row">
         <label htmlFor="file-magnet">File Link</label>

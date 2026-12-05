@@ -16,12 +16,14 @@ import MonacoEditor from "~/components/MonacoEditor";
 import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
 import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from "~/utils/text.server";
+import { copyVerifiedToken } from "~/utils/copy-token";
 import { useEditorLines } from "~/utils/use-editor-lines";
+import { useRestoredShare } from "~/utils/use-restored-share";
 import { getTextTitle } from "~/utils/text-title";
 import { readTextSaveForm } from "~/utils/request-body.server";
 import { ShareConflictError, ShareValidationError } from "~/utils/share.server";
 import { isTextLanguage, textLanguages, type TextLanguage } from "~/utils/text-language";
-import { deleteBackup, getBackup, saveTextBackup, useBackupAvailability, type TextBackup } from "~/utils/share-backups";
+import { deleteBackup, getBackup, moveRestoredTextBackup, saveTextBackup, useBackupAvailability, type TextBackup } from "~/utils/share-backups";
 import { forgetText, getLocalText, rememberText, setTextAvailability, useLocalTexts, type TextSummary } from "~/utils/texts.local";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
@@ -108,13 +110,13 @@ async function publishCopy(copy: TextBackup): Promise<TextSummary> {
 }
 
 function RecoverEdits({ copy }: { copy: TextBackup }) {
-  const navigate = useNavigate();
+  const showRestored = useRestoredShare();
   const [publishing, setPublishing] = useState(false);
   async function publish() {
     setPublishing(true);
     try {
       const restored = await publishCopy(copy);
-      navigate(`/texts/${restored.id}`);
+      showRestored(`/texts/${restored.id}`, "Your edits were published with a new share link.");
     } catch {
       toast.error("Could not publish your edits. You can still copy them here.");
     } finally { setPublishing(false); }
@@ -129,6 +131,7 @@ function RecoverEdits({ copy }: { copy: TextBackup }) {
 
 function ExpiredText({ textId }: { textId: string }) {
   const navigate = useNavigate();
+  const showRestored = useRestoredShare();
   const saved = useLocalTexts().find(({ id }) => id === textId);
   const availability = useBackupAvailability("text", textId);
   const hasLocalCopyOrHistory = !!saved || availability === "available";
@@ -149,20 +152,42 @@ function ExpiredText({ textId }: { textId: string }) {
       const copy = await getBackup("text", textId);
       if (!copy) throw new Error("No local copy in this browser.");
       const restored = await publishCopy(copy);
+      const path = `/texts/${restored.id}`;
       try {
-        // The new share starts its own revision history. Retain the source
-        // backup until the new document has both a backup and a history entry.
-        await saveTextBackup(restored.id, copy, restored.revision ?? 0);
-        rememberText(restored);
-        await deleteBackup("text", textId);
-        forgetText(textId);
-        toast.success("Text restored with a new share link.");
+        const moved = await moveRestoredTextBackup(textId, restored.id, copy, restored.revision ?? 0, () => {
+          rememberText(restored);
+          forgetText(textId);
+        });
+        if (!moved) {
+          toast.info("The new share was published. Your local copy was removed while restoring.", {
+            action: { label: "Open new share", onClick: () => navigate(path) },
+          });
+          return;
+        }
       } catch {
-        toast.warning("Text restored. Browser storage could not finish updating your local copies.");
+        showRestored(path, "Text restored. Browser storage could not finish updating your local copies.", "warning");
+        return;
       }
-      navigate(`/texts/${restored.id}`);
+      showRestored(path, "Text restored with a new share link.");
     } : undefined}
   />;
+}
+
+async function copyTextToken({ id, token }: Pick<TextSummary, "id" | "token">, successMessage: string) {
+  try {
+    await copyVerifiedToken(async () => {
+      const response = await fetch("/api/new/token", {
+        method: "POST",
+        body: new URLSearchParams({ intent: "verifyTextToken", textId: id, token }),
+        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),
+      });
+      if (response.status !== 204) throw new Error("This token no longer identifies this text.");
+      return token;
+    });
+    toast.success(successMessage);
+  } catch {
+    toast.error("Could not verify and copy the token. Check your connection and clipboard access, then reopen the share.");
+  }
 }
 
 function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefObject<TextBackup | null> }) {
@@ -259,19 +284,14 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
         catch { /* The history store displays a storage error; the server save succeeded. */ }
       }
       const msg = actionData.message || "Saved successfully";
-      const token = actionData.text?.token;
+      const saved = actionData.text;
       if (lastSavedToastId.current !== undefined) toast.dismiss(lastSavedToastId.current);
       lastSavedToastId.current = toast.success(msg, {
-        ...(token
+        ...(saved
           ? {
               action: {
                 label: "Copy token",
-                onClick: () => {
-                  navigator.clipboard.writeText(token).then(
-                    () => toast.success("Copied!"),
-                    () => toast.error("Failed to copy"),
-                  );
-                },
+                onClick: () => { void copyTextToken(saved, "Copied!"); },
               },
             }
           : {}),
@@ -333,13 +353,6 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
     submit({ intent: "cancel" }, { method: "post", action: `/texts/${text.id}` });
   };
 
-  const copyToken = async () => {
-    if (text?.token) {
-      await navigator.clipboard.writeText(text.token);
-      toast.success("Token copied to clipboard");
-    }
-  };
-
   return (
     <div id="text-editor-container">
       {conflict && <section role="alert" aria-label="Text save conflict">
@@ -375,7 +388,7 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
               disabled
               readOnly
             />
-            <button id="copy-token" type="button" onClick={copyToken}>
+            <button id="copy-token" type="button" onClick={() => void copyTextToken(text, "Token copied to clipboard")}>
               Copy
             </button>
           </p>

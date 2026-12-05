@@ -1,5 +1,5 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { Form, Link, NavLink, useLocation, useSubmit } from "react-router";
+import { Form, Link, NavLink, useLocation, useNavigate, useNavigationType } from "react-router";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactElement } from "react";
 import { fileIconMap } from "~/utils/constants";
 import type { LocalFile } from "~/utils/files.local";
@@ -47,9 +47,34 @@ function ItemTooltip({ label, children }: { label: string; children: ReactElemen
   </Tooltip.Root>;
 }
 
-export default function Sidebar({ items, q, searching }: { items: SidebarItem[]; q: string | null; searching: boolean }) {
-  const submit = useSubmit();
+export default function Sidebar({ items, searching }: { items: SidebarItem[]; searching: boolean }) {
   const location = useLocation();
+  const navigate = useNavigate();
+  const navigationType = useNavigationType();
+  const [q, setQuery] = useState(() => new URLSearchParams(location.search).get("q") ?? "");
+  useEffect(() => {
+    // The input may already be ahead of a completed search navigation.
+    // Opening a link or traversing history restores the destination's filter.
+    if (navigationType === "POP" || !location.state?.sidebarSearch) {
+      setQuery(new URLSearchParams(location.search).get("q") ?? "");
+    }
+  }, [location, navigationType]);
+  const query = q.toLowerCase();
+  const visibleItems = !query ? items : items.filter(item => {
+    const label = item.kind === "file"
+      ? `${item.record.displayName} ${item.record.notes} ${item.record.share?.token || ""}`
+      : `${item.record.title} ${item.record.token}`;
+    return label.toLowerCase().includes(query);
+  });
+  function search(value: string) {
+    setQuery(value);
+    if (location.pathname === "/") {
+      navigate({ search: new URLSearchParams({ q: value }).toString() }, {
+        replace: new URLSearchParams(window.location.search).has("q"),
+        state: { sidebarSearch: true }, preventScrollReset: true,
+      });
+    }
+  }
   const [preferences, setPreferences] = useState<Preferences>({ width: DEFAULT_WIDTH, collapsed: false });
   const preferencesRef = useRef(preferences);
   const [viewportWidth, setViewportWidth] = useState(1024);
@@ -238,11 +263,11 @@ export default function Sidebar({ items, q, searching }: { items: SidebarItem[];
         <button className="sidebar-search-button" type="button" aria-label="Search files" onClick={openSearch}>
           <i className="fas fa-search" aria-hidden="true" />
         </button>
-        <Form id="search-form" onChange={(event) => submit(event.currentTarget, { replace: q !== null })} role="search">
-          <input ref={searchRef} id="q" className={searching ? "loading" : ""} defaultValue={q || ""}
+        <form id="search-form" onSubmit={(event) => event.preventDefault()} role="search">
+          <input ref={searchRef} id="q" className={searching ? "loading" : ""} value={q} onChange={(event) => search(event.currentTarget.value)}
             aria-label="Search files" placeholder="Search" type="search" name="q" />
           <div id="search-spinner" hidden={!searching} aria-hidden />
-        </Form>
+        </form>
         <Form className="sidebar-new-form" method="get" action="/new" onSubmit={closeDrawer}>
           <button type="submit" aria-label="New" style={{ width: "100%" }}>
             <i className="fas fa-plus sidebar-new-icon" aria-hidden="true" /><span className="sidebar-new-label">New</span>
@@ -250,7 +275,7 @@ export default function Sidebar({ items, q, searching }: { items: SidebarItem[];
         </Form>
       </div>
       <nav id="sidebar-navigation">
-        {items.length ? <ul>{items.map((item) => {
+        {visibleItems.length ? <ul>{visibleItems.map((item) => {
           const file = item.kind === "file" ? item.record : undefined;
           const text = item.kind === "text" ? item.record : undefined;
           const label = text ? `${text.title} #${text.token}` : file?.displayName || file?.share?.token

@@ -23,10 +23,14 @@ registry digest from the successful build job. It then uses the deployment key t
 release that digest through the automatic maintenance window, backup and health
 checks. Immediately before sending the release, Actions queries the current `main`
 commit. A superseded run skips deployment, and a failed lookup stops the run.
-The production concurrency group covers both jobs. Merging into `main`
+The production concurrency group covers both jobs and retains up to 100 pending
+runs. A retry using this workflow joins the queue behind pending releases. Merging into `main`
 authorizes an automatic production release.
-Pull requests targeting `main` run the application validation and shell syntax
-checks without deployment credentials; they never publish or change the server.
+Pull requests targeting `main` also build the final image. The build job runs
+its HTTP smoke checks with disposable Redis, covering versioned health, text
+and file routes, Monaco workers, and the bundled WebTorrent and font assets.
+Its log reports the image size and the five largest uncompressed layers in
+bytes. Registry login, publication and SSH deployment require a `main` release.
 PR verification and the production build run the controller/transport unit suite
 on Python 3.8.18, matching the production Python minor version.
 `W2W_TEST_PYTHON` selects that test interpreter without changing npm's build

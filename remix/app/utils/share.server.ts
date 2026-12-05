@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { config } from "dotenv";
 import Redis from "ioredis";
-import { FIELD_MAX_SIZE, TEXT_MAX_SIZE } from "./constants";
+import { FIELD_MAX_SIZE, MAGNET_MAX_SIZE, TEXT_MAX_SIZE } from "./constants";
 import { normalizeInfoHash } from "./infohash";
 import { isTextLanguage, type TextLanguage } from "./text-language";
 export { normalizeInfoHash } from "./infohash";
@@ -36,7 +36,7 @@ function checkedString(value: unknown, name: string, limit = FIELD_MAX_SIZE): st
 }
 
 export function parseMagnet(value: unknown): { id: string; magnet: string; filename: string; size: number } {
-  const magnet = checkedString(value, "magnet link").trim();
+  const magnet = checkedString(value, "magnet link", MAGNET_MAX_SIZE).trim();
   let url: URL;
   try { url = new URL(magnet); } catch { throw new ShareValidationError("A valid magnet link is required"); }
   if (url.protocol !== "magnet:" || !magnet.startsWith("magnet:?")) {
@@ -309,6 +309,14 @@ async function access(kind: ShareKind, id: string, mode: "access" | "touch" | "i
   return redis.eval(accessLua, 1, recordKey(kind, id), ...argumentsFor(kind), mode, patch, expectedToken, id);
 }
 const textIdPattern = /^[a-f\d-]{36}$/i;
+/** Check the record and its alias together without returning content or renewing either TTL. */
+export async function verifyShareToken(kind: ShareKind, id: string, token: string): Promise<boolean> {
+  if (!/^\d{1,6}$/.test(token)) return false;
+  if (kind === "file") {
+    try { id = normalizeInfoHash(id); } catch { return false; }
+  } else if (!textIdPattern.test(id)) return false;
+  return await access(kind, id, "inspect", token) === 1;
+}
 async function read<T>(kind: ShareKind, id: string, touch: boolean, expectedToken = ""): Promise<T | null> {
   if (kind === "file") {
     try { id = normalizeInfoHash(id); } catch { return null; }

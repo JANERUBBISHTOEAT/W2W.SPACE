@@ -48,6 +48,36 @@ async function setContent(page, content) {
   await expect.poll(() => page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe(content);
 }
 
+async function openShareAfterEditingElsewhere(page, publish) {
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  let published;
+  await page.route("**/api/new/text", async route => {
+    const response = await route.fetch();
+    published = await response.json();
+    await paused;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  let editingURL;
+  const draft = "Unsaved words in a different editor";
+  try {
+    await publish.click();
+    await expect.poll(() => published?.id).toBeTruthy();
+    await page.getByRole("button", { name: "New", exact: true }).click();
+    await page.getByRole("button", { name: /New Text/ }).click();
+    await editorReady(page);
+    editingURL = page.url();
+    await setContent(page, draft);
+  } finally { release(); }
+  const open = page.getByRole("button", { name: "Open new share", exact: true });
+  await expect(open).toBeVisible();
+  await expect(page).toHaveURL(editingURL);
+  expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe(draft);
+  await open.click();
+  await expect(page).toHaveURL(new URL(`/texts/${published.id}`, editingURL).href);
+  await editorReady(page);
+}
+
 async function history(page) {
   return page.evaluate(key => JSON.parse(localStorage.getItem(key) || "[]"), historyKey);
 }
@@ -257,9 +287,7 @@ test("an expired save keeps unsaved edits available for copying or publishing a 
   await expect(page.getByText(/Could not publish your edits/)).toBeVisible();
   await expect(unsaved).toHaveValue("# A text that expires before Save");
   await page.unroute("**/api/new/text");
-  await publish.click();
-  await expect(page).not.toHaveURL(application.baseURL + text.path);
-  await editorReady(page);
+  await openShareAfterEditingElsewhere(page, publish);
   await expect(page.getByRole("textbox", { name: "Text filename" })).toHaveValue("Offline draft");
   expect(await page.evaluate(() => globalThis.monaco.editor.getEditors()[0].getValue())).toBe("# A text that expires before Save");
   expect(await redis.exists(`w2w:v2:share:text:${text.id}`)).toBe(0);
@@ -497,9 +525,7 @@ test("an expired saved text is restored in a new share after browser reload", as
   await expect(page.getByText("Could not republish this text. Your copy was kept.")).toBeVisible();
   await expect(restore).toBeEnabled();
   await page.unroute("**/api/new/text");
-  await restore.click();
-  await expect(page).not.toHaveURL(application.baseURL + text.path);
-  await editorReady(page);
+  await openShareAfterEditingElsewhere(page, restore);
   const restored = (await history(page))[0];
   expect(restored.id).not.toBe(text.id);
   expect((await history(page))).toHaveLength(1);
@@ -541,6 +567,48 @@ test("save notifications do not stack and their body, close button and copy acti
   const copied = page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: "Copied!" });
   await copied.getByRole("button", { name: "Dismiss notification" }).click();
   await expect(copied).toHaveCount(0);
+});
+
+test("toolbar copies the verified text token and preserves the clipboard when offline", async ({ page, context, application }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const text = await createText(page, application);
+  const copy = page.getByRole("button", { name: "Copy", exact: true });
+  const result = page.waitForResponse(res => new URL(res.url()).pathname === "/api/new/token");
+  await copy.click();
+  const verified = await result;
+  expect(verified.status()).toBe(204);
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text.token);
+  await page.evaluate(() => navigator.clipboard.writeText("Keep this clipboard"));
+  await context.setOffline(true);
+  await copy.click();
+  await expect(page.getByText(/Could not verify and copy the token/)).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Keep this clipboard");
+});
+
+test("the saved notification refuses a short code reassigned to a different document", async ({ page, context, application, redis }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const text = await createText(page, application);
+  const replacement = await page.request.post(application.baseURL + "/api/new/text", { data: {
+    intent: "restore", content: "Different shared text",
+  } });
+  expect(replacement.status()).toBe(201);
+  const other = await replacement.json();
+  const recordKey = "w2w:v2:share:text:" + other.id;
+  const newOwner = JSON.parse(await redis.get(recordKey));
+  await page.evaluate(() => navigator.clipboard.writeText("Keep the previous clipboard"));
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const copy = page.getByRole("button", { name: "Copy token", exact: true });
+  await expect(copy).toBeVisible();
+  await redis.multi()
+    .del("w2w:v2:share:text:" + text.id, "w2w:v2:token:" + other.token)
+    .set(recordKey, JSON.stringify({ ...newOwner, token: text.token }), "KEEPTTL")
+    .set("w2w:v2:token:" + text.token, JSON.stringify({ kind: "text", id: other.id }), "KEEPTTL")
+    .exec();
+  const result = page.waitForResponse(res => new URL(res.url()).pathname === "/api/new/token");
+  await copy.click();
+  expect((await result).status()).toBe(410);
+  await expect(page.getByText(/Could not verify and copy the token/)).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Keep the previous clipboard");
 });
 
 test("an already-started text backup restores only its local sidebar entry after another tab deletes it", async ({ page, context, application, redis }) => {
@@ -591,6 +659,44 @@ test("a legacy backup stays readable and an older writer cannot replace the curr
   });
   expect(result.legacy).toEqual({ content: "legacy" });
   expect(result.latest).toEqual({ content: "updated", title: "New name", language: "python", revision: 3 });
+});
+
+test("deleting an expired local copy wins over a pending restore response", async ({ page, context, application, redis }) => {
+  const text = await createText(page, application);
+  const content = "Deleted while the restore response was pending";
+  await setContent(page, content);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => storedTextBackup(page, text.id)).toMatchObject({ content });
+  await redis.del(`w2w:v2:share:text:${text.id}`, `w2w:v2:token:${text.token}`);
+  await page.reload();
+  const other = await context.newPage();
+  await other.goto(application.baseURL + text.path);
+
+  let deliverResponse;
+  const paused = new Promise(resolve => { deliverResponse = resolve; });
+  let restored;
+  await page.route("**/api/new/text", async route => {
+    const response = await route.fetch();
+    restored = await response.json();
+    await paused;
+    await route.fulfill({ response });
+  });
+  await page.getByRole("button", { name: "Restore and share" }).click();
+  try {
+    await expect.poll(() => restored?.id).toBeTruthy();
+    await other.getByRole("button", { name: "Delete Permanently" }).click();
+    await expect(other).toHaveURL(application.baseURL + "/");
+    expect(await history(other)).toEqual([]);
+    expect(await storedTextBackup(other, text.id)).toBeUndefined();
+  } finally { deliverResponse(); }
+
+  await expect(page.getByText("The new share was published. Your local copy was removed while restoring.")).toBeVisible();
+  await expect(page).toHaveURL(application.baseURL + text.path);
+  expect(await history(page)).toEqual([]);
+  expect(await storedTextBackup(page, restored.id)).toBeUndefined();
+  expect(JSON.parse(await redis.get(`w2w:v2:share:text:${restored.id}`)).content).toBe(content);
+  await page.getByRole("button", { name: "Open new share" }).click();
+  await expect(page).toHaveURL(application.baseURL + "/texts/" + restored.id);
 });
 
 test("restore opens the published link even when browser history is full", async ({ page, application, redis }) => {

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createRequestHandler } from "@react-router/express";
 import express from "express";
 import proxyaddr from "proxy-addr";
+import { closeRejectedUpload } from "./upload-response.mjs";
 import { monacoAssetPath, monacoAssets } from "./monaco-assets.mjs";
 
 process.env.NODE_ENV ??= "production";
@@ -79,6 +80,7 @@ app.use("/assets", express.static(fileURLToPath(new URL("./build/client/assets/"
 app.use(express.static(fileURLToPath(new URL("./build/client/", import.meta.url)), { maxAge: "1h" }));
 app.use(express.static(fileURLToPath(new URL("./public/", import.meta.url)), { maxAge: "1h" }));
 // Keep the request body untouched for React Router's streaming/form handling.
+app.use(closeRejectedUpload);
 app.use(createRequestHandler({ build, mode: process.env.NODE_ENV }));
 
 const server = app.listen(port, host, () => {

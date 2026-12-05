@@ -402,7 +402,35 @@ previous_reference=$(runtime_reference "$app_container" "$previous_image")
 previous_revision=$(docker image inspect --format '{{with .Config.Labels}}{{index . "org.opencontainers.image.revision"}}{{end}}' "$previous_image")
 redis_image=$(docker inspect --format '{{.Image}}' "$redis_container")
 
-docker pull "$release_image"
+report_free_space() {
+  local label=$1 path=$2
+  if [[ -z $path ]] || ! LC_ALL=C timeout -k 1 2 df -B1 --output=avail,iavail -- "$path" 2>/dev/null |
+    awk -v label="$label" 'NR == 2 && $1 ~ /^-?[0-9]+$/ && $2 ~ /^(-|[0-9]+)$/ {
+      printf "%s available_bytes=%s available_inodes=%s\n", label, $1, $2
+      found=1
+    } END { if (!found) exit 1 }'; then
+    printf '%s capacity unavailable\n' "$label"
+  fi
+}
+
+pull_status=0
+docker pull "$release_image" || pull_status=$?
+if (( pull_status != 0 )); then
+  # Limit the diagnostic window before the coordinator can restore public routing.
+  # Only aggregate values leave the host, even when a path is inaccessible.
+  {
+    docker_root=$(timeout -k 1 2 docker info --format '{{.DockerRootDir}}' 2>/dev/null) || docker_root=
+    report_free_space docker-root "$docker_root"
+    report_free_space containerd /var/lib/containerd
+    report_free_space deployment "$deploy_dir"
+    if docker_usage=$(timeout -k 1 5 docker system df --format 'table {{.Type}}\t{{.Size}}\t{{.Reclaimable}}' 2>/dev/null); then
+      printf '%s\n' "$docker_usage"
+    else
+      printf 'Docker storage summary unavailable\n'
+    fi
+  } >&2 || true
+  exit "$pull_status"
+fi
 [[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$release_image") == "$revision" ]] || fail 'Published image revision does not match the verified commit.'
 target_image=$(docker image inspect --format '{{.Id}}' "$release_image")
 record=$(mktemp -d "$state_root/release-${revision:0:12}-XXXXXXXX")

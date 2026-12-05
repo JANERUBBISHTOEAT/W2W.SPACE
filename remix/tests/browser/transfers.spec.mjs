@@ -244,7 +244,32 @@ for (const fullHistory of [false, true]) test(`an expired sent file can be resto
     const restore = page.getByRole("button", { name: "Restore and share" });
     await expect(restore).toBeEnabled();
     await page.screenshot({ path: testInfo.outputPath("w2w-expired-file-recovery.png") });
-    await restore.click();
+    if (fullHistory) {
+      let release;
+      const paused = new Promise(resolve => { release = resolve; });
+      let published = false;
+      await page.route("**/api/files", async route => {
+        if (!route.request().postData()?.includes("intent=publish")) return route.continue();
+        const response = await route.fetch();
+        published = response.ok();
+        await paused;
+        await route.fulfill({ response });
+      });
+      const token = page.locator('input[name="token"]');
+      try {
+        await restore.click();
+        await expect.poll(() => published).toBe(true);
+        await page.locator("#sidebar > a").click();
+        await token.fill("42");
+      } finally { release(); }
+      const open = page.getByRole("button", { name: "Open new share" });
+      await expect(open).toBeVisible();
+      await expect(page).toHaveURL(application.baseURL + "/");
+      await expect(token).toHaveValue("42");
+      await open.click();
+    } else {
+      await restore.click();
+    }
     await expect(page.getByRole("button", { name: "Seed" })).toBeVisible();
     await expect(page.locator(".file-title-copy[role=button]")).toBeVisible();
     expect(await redis.exists(key)).toBe(1);
@@ -628,21 +653,70 @@ test("a public file URL remains readable when the browser cannot write file hist
   await expect(page.locator("nav a")).toHaveCount(0);
 });
 
-test("a recycled token cannot be copied from a previously verified file page", async ({ page, context, application }) => {
-  const hash = "8".repeat(40);
+for (const editor of [false, true]) test(`a recycled token cannot be copied from an open file ${editor ? "editor" : "detail"} page`, async ({ page, context, application }) => {
+  const hash = (editor ? "9" : "8").repeat(40);
   const result = await page.request.post(application.baseURL + "/api/new/token", { form: {
     intent: "acquireToken", magnet: `magnet:?xt=urn:btih:${hash}`, filename: "before.txt", filesize: "8",
   } });
   expect(result.ok()).toBe(true);
+  const share = (await result.json()).share;
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: application.baseURL });
-  await page.goto(application.baseURL + "/files/" + hash);
-  const copy = page.locator(".file-title-copy[role=button]");
-  await expect(copy).toBeVisible();
-  await page.evaluate(() => navigator.clipboard.writeText("untouched"));
-  await page.route("**/api/files?shareId=*", route => route.fulfill({ status: 404, json: { share: null } }));
+  await page.goto(application.baseURL + "/files/" + hash + (editor ? "/edit" : ""));
+  const copy = editor ? page.getByRole("button", { name: "Copy token" }) : page.locator(".file-title-copy[role=button]");
+  await expect(copy).toBeEnabled();
   await copy.click();
-  await expect(page.getByText("Could not verify and copy the token. Reopen this share and try again.")).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("untouched");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(share.token);
+  await page.evaluate(() => navigator.clipboard.writeText("untouched"));
+  const redis = new Redis(application.redis);
+  try {
+    await redis.set(`w2w:v2:token:${share.token}`, JSON.stringify({ kind: "file", id: "f".repeat(40) }), "KEEPTTL");
+    await copy.click();
+    await expect(page.getByText("Could not verify and copy the token. Reopen this share and try again.")).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("untouched");
+    if (editor) {
+      await expect(copy).toBeDisabled();
+      await expect(page.getByRole("textbox", { name: "Token", exact: true })).toHaveValue("");
+    }
+  } finally {
+    await redis.set(`w2w:v2:token:${share.token}`, JSON.stringify({ kind: "file", id: hash }), "KEEPTTL");
+    await redis.quit();
+  }
+});
+
+test("a first-time visitor receives a file from its public URL and an offline seed notification cannot copy a stale code", async ({ browser, application }) => {
+  test.setTimeout(90000);
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const receiver = await localPeerContext(browser, application, tracker);
+  try {
+    await sender.context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: application.baseURL });
+    const send = await sender.context.newPage();
+    await send.goto(application.baseURL + "/new");
+    await send.getByRole("button", { name: /New File/ }).click();
+    await send.evaluate(() => navigator.clipboard.writeText("untouched"));
+    await send.route("**/api/files?shareId=*&verify=1", route => route.abort("internetdisconnected"));
+    const published = send.waitForResponse(response => /\/api\/[^/]+\/token$/.test(response.url()));
+    const bytes = Buffer.from("Receive directly from the shared URL");
+    await send.locator("#fileInput").setInputFiles({ name: "direct.txt", mimeType: "text/plain", buffer: bytes });
+    const { share } = await (await published).json();
+    await send.locator("[data-sonner-toast]").getByRole("button", { name: "Copy token" }).click();
+    await expect(send.getByText("Could not verify and copy the token. Reopen this share and try again.")).toBeVisible();
+    expect(await send.evaluate(() => navigator.clipboard.readText())).toBe("untouched");
+
+    const receive = await receiver.context.newPage();
+    await receive.goto(application.baseURL + "/files/" + share.id);
+    await expect(receive.getByRole("button", { name: "Seed", exact: true })).toBeEnabled();
+    await expect(receive.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+    const download = receive.waitForEvent("download", { timeout: 45000 });
+    await receive.getByRole("button", { name: "Receive file" }).click();
+    expect(await readFile(await (await download).path())).toEqual(bytes);
+    expect(await receive.evaluate(() => JSON.parse(localStorage.getItem("w2w.files.v1")).length)).toBe(1);
+    expect(receiver.pageErrors).toEqual([]);
+  } finally {
+    await receiver.stop();
+    await sender.stop();
+    await tracker.stop();
+  }
 });
 
 for (const reopen of [false, true]) test(`a delayed restore cannot revive a deleted file or replace its next record (reopen: ${reopen})`, async ({ browser, application }) => {
