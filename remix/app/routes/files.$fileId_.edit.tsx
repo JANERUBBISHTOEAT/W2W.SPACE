@@ -14,6 +14,7 @@ import { copyFileToken, completeFilePublication, getLocalFile, removeLocalFile, 
 import type { FileDetails, LocalFile, PublicShare } from "~/utils/files.local";
 import { seedFile } from "~/utils/webtorrent.client";
 import type { BrowserTorrent } from "~/utils/webtorrent.client";
+import { usePageNavigation } from "~/utils/use-page-navigation";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
   return data({ fileId: params.fileId || "" });
@@ -29,6 +30,7 @@ export default function EditFile() {
 
 function Editor({ savedFile, verifiedShare, refresh }: { savedFile: LocalFile; verifiedShare?: PublicShare; refresh: () => void }) {
   const navigate = useNavigate();
+  const capturePage = usePageNavigation();
   const location = useLocation();
   const [file, setFile] = useState<File | null>(null);
   const [edits, setEdits] = useState<FileDetails>({});
@@ -53,6 +55,7 @@ function Editor({ savedFile, verifiedShare, refresh }: { savedFile: LocalFile; v
     if (seedController.current) return;
     const original = getLocalFile(savedFile.id);
     if (!original) return;
+    const isCurrentPage = capturePage();
     setFile(selectedFile);
     const controller = new AbortController();
     seedController.current = controller;
@@ -84,7 +87,7 @@ function Editor({ savedFile, verifiedShare, refresh }: { savedFile: LocalFile; v
             name: readyTorrent.name, torrentFile: readyTorrent.torrentFile, entries: [{ name: readyTorrent.name, blob: selectedFile }],
           }, () => getLocalFile(localFile.id)?.shareId === localFile.shareId);
         } catch { toast.error("The file was shared, but this browser could not save a backup."); }
-        if (mountedRef.current && getLocalFile(localFile.id)?.shareId === localFile.shareId) {
+        if (isCurrentPage() && getLocalFile(localFile.id)?.shareId === localFile.shareId) {
           navigate(`/files/${localFile.shareId || localFile.id}/?message=File+saved`);
         }
       }
@@ -101,7 +104,7 @@ function Editor({ savedFile, verifiedShare, refresh }: { savedFile: LocalFile; v
       }),
       error: (error: unknown) => error instanceof Error ? error.message : "Seeding failed",
     });
-  }, [savedFile.id, navigate]);
+  }, [savedFile.id, navigate, capturePage]);
 
   useEffect(() => {
     const handlePaste = (event: ClipboardEvent) => {
@@ -156,8 +159,9 @@ function Editor({ savedFile, verifiedShare, refresh }: { savedFile: LocalFile; v
         return;
       }
       try {
+        const isCurrentPage = capturePage();
         const updated = await updateFileDetails(savedFile.id, edits);
-        navigate(`/files/${updated.shareId || updated.id}/?message=File+saved`);
+        if (isCurrentPage()) navigate(`/files/${updated.shareId || updated.id}/?message=File+saved`);
       } catch (error) {
         setError(error instanceof Error ? error.message : "Could not save file details.");
       }

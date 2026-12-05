@@ -24,6 +24,7 @@ import { listLocalFiles, refreshLocalFileShares, useLocalFiles } from "~/utils/f
 import type { PublicShare } from "~/utils/files.local";
 import { setTextAvailability, useLocalTexts } from "~/utils/texts.local";
 import { getTextTitle } from "~/utils/text-title";
+import { PageNavigationProvider } from "~/utils/use-page-navigation";
 
 export const links: LinksFunction = () => [
   { rel: "stylesheet", href: appStyles },
@@ -155,7 +156,7 @@ export default function App() {
           id="detail"
           style={{ position: "relative" }}
         >
-          <Outlet />
+          <PageNavigationProvider><Outlet /></PageNavigationProvider>
         </div>
 
         <ScrollRestoration />

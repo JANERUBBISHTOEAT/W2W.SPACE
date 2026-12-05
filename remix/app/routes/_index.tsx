@@ -16,6 +16,7 @@ import { normalizeInfoHash } from "~/utils/infohash";
 import type { PublicShare } from "~/utils/files.local";
 import { receiveFile, rememberTorrentBackup } from "~/utils/webtorrent.client";
 import { useTransfers } from "~/components/TransferStatus";
+import { usePageNavigation } from "~/utils/use-page-navigation";
 import tokenInputStyles from "~/styles/token-input.css?url";
 
 export const links: LinksFunction = () => [{ rel: "stylesheet", href: tokenInputStyles }];
@@ -58,6 +59,7 @@ export default function Index() {
   const location = useLocation();
   const navigate = useNavigate();
   const { data } = useFetcher<HomeActionData>();
+  const capturePage = usePageNavigation();
   const [lookupPending, setLookupPending] = useState(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -74,6 +76,7 @@ export default function Index() {
   const restoreFetcher = useFetcher<{ success?: boolean; url?: string; error?: string }>();
   const { submit: restore, state: restoreState, data: restoreData } = restoreFetcher;
   const restoreHandledRef = useRef(false);
+  const restoreOrigin = useRef<() => boolean>();
   const handledDataRef = useRef<HomeActionData>();
   const shownMessageKeyRef = useRef<string>();
   const handledTokenRef = useRef<string>();
@@ -91,6 +94,7 @@ export default function Index() {
     if (requestedRef.current?.value === value && requestedRef.current.type === type && requestedRef.current.expectedShareId === expectedShareId) return;
     requestedRef.current?.controller.abort();
     const request = { value, type, expectedShareId, controller: new AbortController() };
+    const isCurrentPage = capturePage();
     requestedRef.current = request;
     setTokenError(false);
     setLookupPending(true);
@@ -141,7 +145,7 @@ export default function Index() {
       if (!current()) return;
       if (!response.ok || result.error) throw new Error(result.error || "Could not find this share. Try again.");
       if (result.type === "text" && result.textId) {
-        if (mountedRef.current) navigate(`/texts/${result.textId}`);
+        if (isCurrentPage()) navigate(`/texts/${result.textId}`);
         return;
       }
       if (!result.magnet || !result.share) {
@@ -161,7 +165,7 @@ export default function Index() {
       requestedRef.current = undefined;
       if (mountedRef.current) setLookupPending(false);
     });
-  }, [navigate]);
+  }, [capturePage, navigate]);
 
   const changeToken = (value: string) => {
     linkedShareRef.current = undefined;
@@ -233,7 +237,7 @@ export default function Index() {
     restoreHandledRef.current = true;
     if (restoreData.success && restoreData.url) {
       toast.success("Restored");
-      navigate(restoreData.url);
+      if (restoreOrigin.current?.()) navigate(restoreData.url);
     } else if (restoreData.error) toast.error(restoreData.error);
   }, [restoreData, restoreState, navigate]);
 
@@ -249,14 +253,17 @@ export default function Index() {
       toast.success("Deleted", {
         action: {
           label: "Undo",
-          onClick: () => restore({ undoId, undoType }, { method: "POST", action: "/api/restore" }),
+          onClick: () => {
+            restoreOrigin.current = capturePage("/");
+            restore({ undoId, undoType }, { method: "POST", action: "/api/restore" });
+          },
         },
       });
     } else if (message === "Deleted") {
       toast.success("Deleted");
     } else toast.info(message);
     window.history.replaceState({}, "", location.pathname);
-  }, [location, restore]);
+  }, [capturePage, location, restore]);
 
   useEffect(() => {
     if (!data || handledDataRef.current === data) return;

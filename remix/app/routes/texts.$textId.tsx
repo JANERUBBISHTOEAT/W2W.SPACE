@@ -19,6 +19,7 @@ import { getTextByTextId, updateTextByTextId, accessText, cancelTextDraft } from
 import { copyVerifiedToken } from "~/utils/copy-token";
 import { useEditorLines } from "~/utils/use-editor-lines";
 import { useRestoredShare } from "~/utils/use-restored-share";
+import { usePageNavigation } from "~/utils/use-page-navigation";
 import { getTextTitle } from "~/utils/text-title";
 import { readTextSaveForm } from "~/utils/request-body.server";
 import { ShareConflictError, ShareValidationError } from "~/utils/share.server";
@@ -110,9 +111,10 @@ async function publishCopy(copy: TextBackup): Promise<TextSummary> {
 }
 
 function RecoverEdits({ copy }: { copy: TextBackup }) {
-  const showRestored = useRestoredShare();
+  const beginRestore = useRestoredShare();
   const [publishing, setPublishing] = useState(false);
   async function publish() {
+    const showRestored = beginRestore();
     setPublishing(true);
     try {
       const restored = await publishCopy(copy);
@@ -131,7 +133,8 @@ function RecoverEdits({ copy }: { copy: TextBackup }) {
 
 function ExpiredText({ textId }: { textId: string }) {
   const navigate = useNavigate();
-  const showRestored = useRestoredShare();
+  const beginRestore = useRestoredShare();
+  const capturePage = usePageNavigation();
   const saved = useLocalTexts().find(({ id }) => id === textId);
   const availability = useBackupAvailability("text", textId);
   const hasLocalCopyOrHistory = !!saved || availability === "available";
@@ -143,12 +146,14 @@ function ExpiredText({ textId }: { textId: string }) {
     key={textId}
     availability={availability}
     onRemove={hasLocalCopyOrHistory ? async () => {
+      const isCurrentPage = capturePage();
       await deleteBackup("text", textId);
       forgetText(textId);
-      navigate("/");
+      if (isCurrentPage()) navigate("/");
       toast.success("Removed from your list and this browser.");
     } : undefined}
     onRestore={hasLocalCopyOrHistory ? async () => {
+      const showRestored = beginRestore();
       const copy = await getBackup("text", textId);
       if (!copy) throw new Error("No local copy in this browser.");
       const restored = await publishCopy(copy);
@@ -191,6 +196,7 @@ async function copyTextToken({ id, token }: Pick<TextSummary, "id" | "token">, s
 }
 
 function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefObject<TextBackup | null> }) {
+  const capturePage = usePageNavigation();
   const submit = useSubmit();
   const navigation = useNavigation();
   const navigate = useNavigate();
@@ -343,10 +349,11 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
   const handleDelete = async () => {
     if (busy) return;
     if (!text.draft) {
+      const isCurrentPage = capturePage();
       try { await deleteBackup("text", text.id); forgetText(text.id); }
       catch { toast.error("Could not remove this browser’s copy."); return; }
       toast.success("Removed from your list. The share link still works.");
-      navigate("/");
+      if (isCurrentPage()) navigate("/");
       return;
     }
     setIsCancelling(true);
