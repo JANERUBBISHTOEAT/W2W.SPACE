@@ -146,7 +146,7 @@ const platform = { skip: process.platform === "win32" ? "The server release scri
 test("the build checks main before checkout and gates image operations and deployment", platform, async (t) => {
   const workflow = await readFile(new URL("../../.github/workflows/deploy.yml", import.meta.url), "utf8");
   const [build, deploy] = workflow.split("\n  build:\n")[1].split("\n  deploy:\n");
-  const [job, check, ...imageSteps] = build.split(/^      - /m);
+  const [job, check, ...imageSteps] = build.split(/^ {6}- /m);
   assert.match(job, /current_main: \$\{\{ steps\.main\.outputs\.current \}\}/);
   assert.match(check, /id: main\n +if: github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'\n/);
   assert.match(imageSteps[0], /^uses: actions\/checkout@/);
