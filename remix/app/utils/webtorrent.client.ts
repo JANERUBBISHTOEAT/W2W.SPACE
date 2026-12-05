@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import { verifySeed } from "./verify-seed.client";
 import { prettyBytes } from "./functions";
 import { createTransferState } from "./transfer-state";
 import { normalizeInfoHash } from "./infohash";
@@ -27,7 +28,6 @@ export interface BrowserTorrent {
   readonly done: boolean;
   readonly destroyed?: boolean;
   readonly files: BrowserTorrentFile[];
-  on(event: "infoHash", listener: (infoHash: string) => void): this;
   on(event: "ready" | "done" | "close" | "error" | "download", listener: () => void): this;
   on(event: "download" | "upload", listener: (bytes: number) => void): this;
   on(event: "error" | "warning", listener: (error: Error | string) => void): this;
@@ -134,6 +134,7 @@ export async function seedFile(
   const { expectedInfoHash, announce, signal } = options;
   const finishPreparing = transfers.prepare();
   try {
+    if (expectedInfoHash) await verifySeed(file, name, expectedInfoHash, signal);
     const client = await loadTorrentClient();
     signal?.throwIfAborted();
     return await new Promise<BrowserTorrent>((resolve, reject) => {
@@ -149,17 +150,10 @@ export async function seedFile(
         fail(signal?.reason);
         if (preparing && !preparing.destroyed) preparing.destroy();
       };
-      const matches = (infoHash: string) => {
-        if (!expectedInfoHash || infoHash === expectedInfoHash) return true;
-        fail(new Error("Please select the originally shared file."));
-        return false;
-      };
       signal?.addEventListener("abort", cancel, { once: true });
       try {
         preparing = client.seed(file, { name, announce }, (torrent) => {
-          // For a duplicate WebTorrent returns the existing torrent directly,
-          // without emitting infoHash on this call's temporary torrent.
-          if (settled || !matches(torrent.infoHash)) return;
+          if (settled) return;
           if (!torrent.done) {
             fail(new Error("This file is already downloading. It will seed when complete."));
             return;
@@ -168,11 +162,6 @@ export async function seedFile(
           signal?.removeEventListener("abort", cancel);
           track(torrent);
           resolve(torrent);
-        });
-        // WebTorrent emits infoHash after hashing and checks destroyed immediately
-        // after the event, before loading bytes or starting peer discovery.
-        preparing.on("infoHash", (infoHash) => {
-          if (!matches(infoHash)) preparing?.destroy();
         });
         preparing.on("error", fail);
       } catch (error) {
