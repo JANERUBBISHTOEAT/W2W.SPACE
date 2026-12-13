@@ -812,6 +812,30 @@ body:has(.transfer-status) #detail {
   gap: .75rem;
 }
 
-.notifications [data-sonner-toast][data-dismissible="true"]:has([data-close-button]) {
+.notifications [data-sonner-toast][data-dismissible="true"] {
   cursor: pointer;
+}
+
+/* Keep Sonner's dismiss control accessible without drawing a separate icon. */
+.notifications [data-sonner-toast] [data-close-button] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.notifications [data-sonner-toast]:has([data-close-button]:focus-visible) {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+/* The phone header is 56px (72px in portrait), plus the safe area. */
+@media (max-width: 767px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .notifications [data-sonner-toaster][data-y-position="top"] {
+    top: calc(64px + env(safe-area-inset-top, 0px));
+  }
+}
+
+@media (max-width: 767px) and (orientation: portrait) {
+  .notifications [data-sonner-toaster][data-y-position="top"] {
+    top: calc(80px + env(safe-area-inset-top, 0px));
+  }
 }

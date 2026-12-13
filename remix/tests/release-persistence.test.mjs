@@ -116,6 +116,9 @@ async function fixture(t, options = {}) {
     try {
       return { ...(await execute("bash", [updateScript, action, composeDirectory, ...args], { env: environment, timeout: 15000 })), code: 0 };
     } catch (error) {
+      if (error.killed || error.signal || error.code === "ETIMEDOUT") {
+        throw new Error(`Release fixture ${action} was interrupted (${error.signal ?? error.code}, timeout 15000 ms)`);
+      }
       return { stdout: error.stdout || "", stderr: error.stderr || "", code: error.code };
     }
   };

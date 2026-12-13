@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { withHistoryLock } from "./history-lock";
 
 export interface TextSummary {
   id: string;
@@ -49,8 +50,8 @@ export function getLocalText(id: string) {
   return listLocalTexts().find((text) => text.id === id);
 }
 
-export function rememberText(text: TextSummary): LocalText {
-  const texts = listLocalTexts();
+function rememberTextNow(text: TextSummary, replaceId?: string): LocalText {
+  const texts = listLocalTexts().filter(item => item.id !== replaceId);
   const index = texts.findIndex((entry) => entry.id === text.id);
   if (index >= 0 && (texts[index].revision ?? -1) > (text.revision ?? -1)) return texts[index];
   const record: LocalText = {
@@ -70,7 +71,7 @@ export function rememberText(text: TextSummary): LocalText {
   return record;
 }
 
-export function forgetText(id: string): void {
+function forgetTextNow(id: string): void {
   const texts = listLocalTexts();
   const remaining = texts.filter((text) => text.id !== id);
   if (remaining.length === texts.length) return;
@@ -83,7 +84,19 @@ export function forgetText(id: string): void {
   window.dispatchEvent(new Event(changeEvent));
 }
 
-export function setTextAvailability(checked: readonly string[], missing: readonly string[]): void {
+// Backup transactions take LOCAL_TEXTS_KEY before touching the list. A restore
+// replaces the old row and inserts its successor in a single localStorage write.
+export const textHistoryWriter = { remember: rememberTextNow, forget: forgetTextNow };
+
+export function rememberText(text: TextSummary) {
+  return withHistoryLock(LOCAL_TEXTS_KEY, () => rememberTextNow(text));
+}
+
+export function setTextAvailability(checked: readonly string[], missing: readonly string[]) {
+  return withHistoryLock(LOCAL_TEXTS_KEY, () => setTextAvailabilityNow(checked, missing));
+}
+
+function setTextAvailabilityNow(checked: readonly string[], missing: readonly string[]) {
   const checkedIds = new Set(checked);
   const missingIds = new Set(missing);
   let changed = false;

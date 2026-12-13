@@ -483,7 +483,7 @@ test.describe("responsive layout", () => {
       expect(requests).toEqual([]);
     });
 
-    test("home history filters follow the URL and browser Back and Forward", async ({ page, context, application }) => {
+    test("home history filters stay local across reload, Back and Forward", async ({ page, context, application }) => {
       const { filePath, textPath } = await fixtures(context, application);
       await page.goto(application.baseURL + "/?q=responsive");
       await page.locator("#mobile-search").click();
@@ -496,7 +496,7 @@ test.describe("responsive layout", () => {
       await expect(search).toHaveValue("");
       await search.pressSequentially("project");
       await expect(search).toHaveValue("project");
-      await expect(page).toHaveURL(application.baseURL + "/?q=project");
+      await expect(page).toHaveURL(application.baseURL + "/");
       await expect(page.locator(`#sidebar nav a[href="${filePath}"]`)).toBeVisible();
       await page.goBack();
       await expect(page).toHaveURL(application.baseURL + "/");
@@ -508,8 +508,14 @@ test.describe("responsive layout", () => {
       await search.press("Backspace");
       await search.pressSequentially("tion");
       await expect(search).toHaveValue("projection");
-      await expect(page).toHaveURL(application.baseURL + "/?q=projection");
+      await expect(page).toHaveURL(application.baseURL + "/");
       await expect(page.locator("#sidebar nav li")).toHaveCount(0);
+      const requests = [];
+      page.on("request", request => requests.push([request.url(), request.headers().referer]));
+      await page.reload();
+      await page.locator("#mobile-search").click();
+      await expect(search).toHaveValue("projection");
+      expect(JSON.stringify(requests)).not.toContain("projection");
     });
 
     test("a tap receives short tokens without Return and coalesces six-digit auto-submit", async ({ page, context, application }) => {
@@ -792,7 +798,18 @@ test.describe("responsive layout", () => {
       const styles = await page.locator('link[rel="stylesheet"]').evaluateAll(links => links.map(link => new URL(link.href).pathname));
       expect(styles.some(path => /^\/assets\/app-[^/]+\.css$/.test(path))).toBe(true);
       expect(styles.some(path => /^\/assets\/text-editor-[^/]+\.css$/.test(path))).toBe(true);
-      await page.getByRole("link", { name: "Home", exact: true }).click();
+      const seeded = page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: "File seeded!" });
+      await expect(seeded).toBeVisible();
+      await expect(seeded.locator("[data-close-button]")).toHaveCSS("opacity", "0");
+      const home = page.getByRole("link", { name: "Home", exact: true });
+      await expect.poll(async () => {
+        const nav = await home.boundingBox();
+        const notice = await seeded.boundingBox();
+        return !!(notice && nav && notice.y >= nav.y + nav.height);
+      }).toBe(true);
+      await expect(seeded).toHaveCSS("opacity", "1");
+      await page.screenshot({ path: testInfo.outputPath(`w2w-${browserName}-mobile-toast.png`), animations: "disabled" });
+      await home.click();
       await expect(page.locator('.transfer-status-label [role="status"]')).toContainText("Seeding");
       for (const viewport of [
         { width: 390, height: 844 }, { width: 844, height: 390 },

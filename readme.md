@@ -8,7 +8,7 @@
 
 ![Dashboard](img/dashboard.png)
 
-**WebToWeb** is a secure, fast, and anonymous browser-based file sharing platform that enables direct peer-to-peer file transfers without requiring users to log in to any service or upload files to third-party servers.
+**WebToWeb** transfers files directly between browsers without signing in. The service stores public file metadata and shared text. Anyone with a working link or short code can open that share.
 
 🔗 **Live Demo**: [w2w.space](https://w2w.space/)
 
@@ -17,7 +17,7 @@
 ## ✨ Features
 
 - 🚀 **Fast P2P Transfer**: Direct peer-to-peer file sharing using WebTorrent protocol
-- 🔒 **Privacy-First**: No login required, no files stored on servers
+- 🔒 **Account-free sharing** works without sending file bytes to the W2W server
 - 💾 **Large File Support**: Downloads are assembled in chunks within the browser’s storage and memory limits
 - 🔑 **Token-Based Access**: Simple 1–6 digit code for finding a shared file or text
 - 🎨 **Modern UI**: Clean and intuitive user interface built with Remix
@@ -36,12 +36,23 @@ downloading in portrait and landscape layouts.
 
 ## 🎯 Use Cases
 
-Perfect for transferring files to public computers:
+Use a trusted device for sensitive material. On shared computers, consider a private browser window for temporary transfers.
 
 - **University Labs**: Share files without logging into cloud services
-- **Library Computers**: Transfer files securely without accounts
+- **Library Computers**: Transfer public material without signing in
 - **Classroom Presentations**: Quick file sharing during presentations
-- **Temporary File Exchange**: One-time secure file transfers
+- **Temporary File Exchange**: Share a file while both peers are online
+
+### Before leaving a shared computer
+
+Close every W2W tab to stop sharing. Remove any downloaded files you no longer
+need, then clear site data for `w2w.space` in that browser profile if you are
+finished with **all** of its local records. Clearing site data also removes local
+notes, saved text, recovery copies and cached file pieces. It can erase the only
+copy of an expired share. On a shared profile, check with its owner first.
+
+A public share can outlive a local deletion. Other people may still have a copy
+of the file or a working link. Never put confidential text in a public share.
 
 <!-- Stable target for the application's footer on GitHub Pages and GitHub. -->
 <a id="why-w2w"></a>
@@ -49,8 +60,8 @@ Perfect for transferring files to public computers:
 ### Why WebToWeb over alternatives?
 
 ✅ **No Login Required** - Keep your accounts safe  
-✅ **No File Storage** - Direct P2P transfer, no third-party servers  
-✅ **No Upload Wait** - Download starts immediately  
+✅ **Direct transfers** - File bytes stay on peers, including browser storage\
+✅ **No upload step** - The sender prepares the file locally\
 ✅ **Large transfers** - File bytes travel directly between peers\
 ✅ **No Speed Limits** - Full bandwidth utilization  
 ✅ **Short Tokens** - Simple 1–6 digit codes instead of long URLs
@@ -201,8 +212,8 @@ CSCC09-24F-Project/
 - **Both Devices Online**: Requires both sender and receiver to be online simultaneously
 - **Network Restrictions**: May not work on heavily firewalled networks (corporate, university networks)
 - **Public Protocol**: Files are shared via public magnet links; short tokens are convenience codes, not authentication
-- **No Offline File Storage**: File bytes remain on peers; metadata and text shares expire after 30 idle days
-- **Browser-Local History**: Personal file names, notes and favorites are stored only in this browser
+- **Expiry** applies to public metadata and text after 30 idle days. It leaves local files and browser backups in place.
+- **Browser storage** can include history, notes, cached pieces and complete recovery copies of files and saved texts. Downloads are separate.
 
 ---
 

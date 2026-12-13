@@ -73,6 +73,21 @@ For manual commands, export the same `DEPLOY_SERVER`, `DEPLOY_DIR` and
 `RELEASE_HEALTH_URL` values in your shell. Local validation/build/publish do not
 require `DEPLOY_SERVER`.
 
+### Compose settings to review separately
+
+The repository template binds host port 3000 to loopback by default. The
+reverse proxy still reaches the app on the Compose network. Review existing
+host routing and monitoring before adopting this template on an existing
+installation. A published port alone does not establish Internet reachability.
+An application image rollout leaves the host Compose file unchanged.
+
+For a coordinated infrastructure change, record approved immutable image
+references in `W2W_REDIS_IMAGE` and `W2W_ACME_IMAGE` using
+`repository@sha256:<digest>`. Their fallback names preserve prior behavior and
+can move. Verify the running versions, Redis persistence compatibility, and
+certificate renewal before replacing either service. The disposable Redis
+image in CI does not establish which version is running on the host.
+
 ## Compatibility and release boundary
 
 - Use the pinned Node 24.22.1 runtime and committed npm lockfile. The image
@@ -318,9 +333,11 @@ both selections before another coordinated operation.
 ## Backup recovery boundary
 
 The record contains `redis.rdb`, its SHA-256 checksum, the original Redis image ID
-and prior application references. Backups contain user data: protect/retain them
-under the organization's backup policy. The isolated restore rehearsal verifies
-loadability before rollout.
+and prior application references. RDB files contain user data. Restrict access
+to the release operator and record the backup owner, retention period, disposal
+procedure and last recovery check. Share expiry after 30 idle days does not
+expire these files. The isolated restore rehearsal verifies loadability before
+rollout. An application release never prunes historical backups.
 
 Production data restoration is a separate, coordinated recovery operation.
 Retain the current volume and quiesce all writers; inspect actual Redis `dir`,

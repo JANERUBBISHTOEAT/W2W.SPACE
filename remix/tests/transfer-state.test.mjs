@@ -88,6 +88,25 @@ test("reusing a torrent does not duplicate activity or event subscriptions", () 
   assert.equal(updates, 1);
 });
 
+test("a burst of progress events coalesces expensive piece scans and publishes the last value", async () => {
+  const state = createTransferState();
+  const torrent = new FakeTorrent();
+  let reads = 0;
+  let value = 0;
+  Object.defineProperty(torrent, "progress", { get: () => { reads++; return value; } });
+  state.track(torrent);
+  for (let n = 1; n <= 1000; n++) {
+    value = n / 2000;
+    torrent.emit("download", 1);
+  }
+  assert.ok(reads < 10, "a burst should not recalculate the entire torrent per event");
+  await new Promise(resolve => setTimeout(resolve, 220));
+  assert.equal(state.snapshot().progress, 0.5);
+  torrent.done = true;
+  torrent.emit("done");
+  assert.equal(state.snapshot().seeding, 1);
+});
+
 test("a completed download becomes a seed and still needs unload protection", () => {
   const state = createTransferState();
   const torrent = new FakeTorrent();

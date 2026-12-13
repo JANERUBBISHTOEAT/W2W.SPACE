@@ -1,10 +1,20 @@
 import { useEffect, useRef } from "react";
-import { Toaster } from "sonner";
+import { toast, Toaster } from "sonner";
 
-function closeButtonFor(target: EventTarget | null) {
-  if (!(target instanceof Element) || target.closest("button,a,input,[role=button]")) return;
-  return target.closest('[data-sonner-toast][data-dismissible="true"]:not([data-removed="true"])')
-    ?.querySelector<HTMLButtonElement>("[data-close-button]");
+function dismissBody(target: EventTarget | null) {
+  if (!(target instanceof Element) || target.closest("button,a,input,[role=button]")) return false;
+  const notice = target.closest<HTMLElement>('[data-sonner-toast][data-dismissible="true"]:not([data-removed="true"])');
+  if (!notice) return false;
+  const button = notice.querySelector<HTMLButtonElement>("[data-close-button]");
+  if (button) { button.click(); return true; }
+  // Sonner does not render a close button for loading notifications.
+  const id = notice.dataset.testid;
+  if (!id) return false;
+  const active = toast.getToasts().find(item => item.id === id);
+  if (!active) return false;
+  if ("onDismiss" in active) active.onDismiss?.(active);
+  toast.dismiss(active.id);
+  return true;
 }
 
 export default function Notifications() {
@@ -15,15 +25,13 @@ export default function Notifications() {
     const onClick = (event: MouseEvent) => {
       const selection = window.getSelection();
       if (event.defaultPrevented || (selection?.toString() && element.contains(selection.anchorNode))) return;
-      closeButtonFor(event.target)?.click();
+      dismissBody(event.target);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || (event.key !== "Enter" && event.key !== " ")) return;
-      const button = closeButtonFor(event.target);
-      if (!button) return;
+      if (!dismissBody(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
-      button.click();
     };
     element.addEventListener("click", onClick);
     element.addEventListener("keydown", onKeyDown);

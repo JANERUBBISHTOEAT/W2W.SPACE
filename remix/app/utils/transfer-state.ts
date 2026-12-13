@@ -35,9 +35,26 @@ export function createTransferState() {
     snapshot = next;
     listeners.forEach((listener) => listener());
   };
+  // WebTorrent computes progress by walking pieces. Coalesce bursts across
+  // torrents but publish ready, done and removal immediately.
+  let lastProgress = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flushProgress = () => {
+    timer = undefined;
+    lastProgress = Date.now();
+    publish();
+  };
+  const progress = () => {
+    const remaining = 150 - (Date.now() - lastProgress);
+    if (remaining <= 0) {
+      clearTimeout(timer);
+      flushProgress();
+    } else if (!timer) timer = setTimeout(flushProgress, remaining);
+  };
   return {
     snapshot: () => snapshot,
     subscribe(listener: () => void) {
+      lastProgress = 0;
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
@@ -59,7 +76,7 @@ export function createTransferState() {
       const remove = () => { torrents.delete(torrent); publish(); };
       torrent.on("ready", publish);
       torrent.on("done", publish);
-      torrent.on("download", publish);
+      torrent.on("download", progress);
       torrent.on("close", remove);
       torrent.on("error", remove);
       publish();
@@ -77,6 +94,8 @@ export function createTransferState() {
     },
     refresh: publish,
     clear() {
+      clearTimeout(timer);
+      timer = undefined;
       torrents.clear();
       preparing.clear();
       publish();

@@ -225,6 +225,71 @@ async function rememberTestText(page, baseURL) {
   return path;
 }
 
+test("filename and notes edited during a pending backup survive completion", async ({ browser, application }) => {
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  try {
+    const page = await sender.context.newPage();
+    await page.goto(application.baseURL + "/new");
+    await page.getByRole("button", { name: /New File/ }).click();
+    await page.evaluate(() => {
+      const open = indexedDB.open.bind(indexedDB);
+      IDBFactory.prototype.open = (...args) => {
+        const request = open(...args);
+        if (args[0] !== "w2w.share-backups.v1") return request;
+        IDBFactory.prototype.open = open;
+        return new Proxy(request, {
+          get(target, key) { return Reflect.get(target, key, target); },
+          set(target, key, value) {
+            if (key === "onsuccess") target.onsuccess = () => { window.completeBackup = () => value.call(target); };
+            else target[key] = value;
+            return true;
+          },
+        });
+      };
+    });
+    await page.locator("#fileInput").setInputFiles({ name: "pending.txt", mimeType: "text/plain", buffer: Buffer.from("pending") });
+    await page.waitForFunction(() => !!window.completeBackup);
+    await page.getByLabel("Filename").fill("Later name");
+    await page.locator("[name=notes]").fill("Later notes");
+    await page.evaluate(() => window.completeBackup());
+    await expect(page.getByText(/File seeded!/)).toBeVisible();
+    await expect(page.getByLabel("Filename")).toHaveValue("Later name");
+    await expect(page.locator("[name=notes]")).toHaveValue("Later notes");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page).toHaveURL(/\/files\/[a-f0-9]{40}/);
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("w2w.files.v1"))[0])).toMatchObject({
+      displayName: "Later name", notes: "Later notes",
+    });
+  } finally { await sender.stop(); await tracker.stop(); }
+});
+
+test("online refresh checks an already cached file without renewing it or deleting its history", async ({ page, application }) => {
+  const redis = new Redis(application.redis);
+  try {
+    const id = "7".repeat(40);
+    const key = "w2w:v2:share:file:" + id;
+    const share = await (await page.request.post(application.baseURL + "/api/new/token", {
+      form: { intent: "acquireToken", magnet: "magnet:?xt=urn:btih:" + id, filename: "expiry.txt", filesize: "4" },
+    })).json();
+    expect(share.share.id).toBe(id);
+    await page.goto(application.baseURL + "/files/" + id);
+    await expect(page.getByRole("heading", { name: "expiry.txt" })).toBeVisible();
+    const passive = () => page.waitForResponse(response => response.url().includes("/api/files?ids=" + id));
+    await redis.pexpire(key, 15_000);
+    const first = passive();
+    await page.goto(application.baseURL + "/");
+    expect((await first).ok()).toBe(true);
+    expect(await redis.pttl(key)).toBeLessThanOrEqual(15_000);
+    expect(await redis.del(key)).toBe(1);
+    const next = passive();
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    expect((await next).ok()).toBe(true);
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("w2w.files.v1"))[0]?.status)).toBe("expired");
+    expect(await redis.exists(key)).toBe(0);
+  } finally { await redis.quit(); }
+});
+
 test("saving file notes finishes without replacing a pending navigation to a text", async ({ page, application }) => {
   const textPath = await rememberTestText(page, application.baseURL);
   await page.goto(application.baseURL + "/new");
@@ -375,6 +440,50 @@ for (const fullHistory of [false, true]) test(`an expired sent file can be resto
     expect(await localFileCopy(expired, id)).toBeNull();
   } finally {
     await redis.quit();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
+test("an encoded magnet with a tracker restarts a stalled receive after its progress toast was dismissed", async ({ browser, application }, testInfo) => {
+  test.setTimeout(100000);
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const receiver = await localPeerContext(browser, application, tracker);
+  try {
+    const seed = await sender.context.newPage();
+    const page = await receiver.context.newPage();
+    await seed.goto(application.baseURL + "/new");
+    await seed.getByRole("button", { name: /New File/ }).click();
+    const bytes = Buffer.from("WebRTC transfer integrity\n".repeat(8192));
+    const published = seed.waitForResponse(r => /\/api\/[^/]+\/token$/.test(r.url()));
+    await seed.locator("#fileInput").setInputFiles({ name: "tracker.txt", mimeType: "text/plain", buffer: bytes });
+    const { share } = await (await published).json();
+    const params = new URL(share.magnet).searchParams;
+    const paste = value => page.evaluate(value => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", value);
+      document.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    }, value);
+    // Wait for the document paste listener to be installed after hydration.
+    await page.goto(application.baseURL + "/", { waitUntil: "networkidle" });
+    await paste("magnet:?xt=urn:btih:" + share.id);
+    // Capture settled UI on both sides of Sonner's entrance and exit animations.
+    const progress = page.locator("[data-sonner-toast]").filter({ hasText: /Downloading/ });
+    await expect(progress).toHaveCSS("opacity", "1");
+    await page.screenshot({ path: testInfo.outputPath("w2w-progress-before-dismiss.png"), animations: "disabled" });
+    await progress.locator("[data-title]").click();
+    await expect(progress).toHaveCount(0);
+    await expect(page.locator(".transfer-status")).toContainText("Downloading");
+    await page.screenshot({ path: testInfo.outputPath("w2w-progress-after-dismiss.png"), animations: "disabled" });
+    const download = page.waitForEvent("download", { timeout: 60000 });
+    await paste("magnet:?" + params.toString());
+    expect((await readFile(await (await download).path())).equals(bytes)).toBe(true);
+    await expect(progress).toHaveCount(0);
+    await expect.poll(async () => (await localFileCopy(page, share.id)) === bytes.toString()).toBe(true);
+    expect(receiver.pageErrors).toEqual([]);
+  } finally {
+    await receiver.stop();
     await sender.stop();
     await tracker.stop();
   }
@@ -952,6 +1061,281 @@ test("each file in a received torrent can be saved again from its share page", a
     expect(receiver.pageErrors).toEqual([]);
   } finally {
     await receiver.stop();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
+test("permanent removal stops a seed in another tab and clears only its pieces, with retry on storage failure", async ({ browser, application }, testInfo) => {
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const redis = new Redis(application.redis);
+  try {
+    const seed = await sender.context.newPage();
+    await seed.goto(application.baseURL + "/new");
+    await seed.getByRole("button", { name: /New File/ }).click();
+    const contents = "A local file never sent to cloud storage";
+    await seed.locator("#fileInput").setInputFiles({ name: "private.txt", mimeType: "text/plain", buffer: Buffer.from(contents) });
+    await expect(seed).toHaveURL(/\/files\/[a-f0-9]{40}/);
+    const id = new URL(seed.url()).pathname.split("/")[2];
+    const legacyDir = "private.txt - " + id.slice(0, 8);
+    const cacheNames = page => page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      const entries = [];
+      for await (const name of root.keys()) entries.push(name);
+      return entries;
+    });
+    await expect(seed.locator(".transfer-status")).toContainText("Seeding");
+    expect(await localFileCopy(seed, id)).toBe(contents);
+    expect(await cacheNames(seed)).not.toContain(legacyDir);
+    // Simulate the chunk cache left by the previous browser build.
+    await seed.evaluate(async ({ legacyDir, contents }) => {
+      const root = await navigator.storage.getDirectory();
+      await root.getDirectoryHandle("unrelated", { create: true });
+      const dir = await root.getDirectoryHandle(legacyDir, { create: true });
+      const handle = await dir.getFileHandle("0", { create: true });
+      const stream = await handle.createWritable();
+      await stream.write(contents);
+      await stream.close();
+    }, { legacyDir, contents });
+    expect(await redis.del("w2w:v2:share:file:" + id)).toBe(1);
+    const owner = await sender.context.newPage();
+    await owner.goto(application.baseURL + "/files/" + id);
+    await expect(owner.getByRole("button", { name: "Restore and share" })).toBeEnabled();
+    await owner.evaluate(() => {
+      const directory = window.FileSystemDirectoryHandle.prototype;
+      const remove = directory.removeEntry;
+      directory.removeEntry = function () {
+        directory.removeEntry = remove;
+        return Promise.reject(new DOMException("Busy", "InvalidStateError"));
+      };
+    });
+    const remove = owner.getByRole("button", { name: "Delete Permanently" });
+    await remove.click();
+    await expect(owner.getByText(/Could not finish clearing this file/)).toBeVisible();
+    await expect(seed.locator(".transfer-status")).toHaveCount(0);
+    expect(await localFileCopy(owner, id)).toBe(contents);
+    expect(await cacheNames(owner)).toContain(legacyDir);
+    await expect(remove).toBeEnabled();
+    await remove.click();
+    await expect(owner).toHaveURL(application.baseURL + "/");
+    expect(await localFileCopy(owner, id)).toBeNull();
+    await owner.reload();
+    expect(await cacheNames(owner)).not.toContain(legacyDir);
+    expect(await cacheNames(owner)).toContain("unrelated");
+    await expect(seed.locator(".transfer-status")).toHaveCount(0);
+    await owner.screenshot({ path: testInfo.outputPath("w2w-cleaned-browser.png") });
+    expect(sender.pageErrors).toEqual([]);
+  } finally {
+    await redis.quit();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
+test("a full browser backup store never stalls seeding or hides the backup failure", async ({ browser, application }) => {
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  try {
+    const page = await sender.context.newPage();
+    await page.goto(application.baseURL + "/new");
+    await page.getByRole("button", { name: /New File/ }).click();
+    await page.evaluate(() => {
+      window.attemptedPieceWrites = 0;
+      window.FileSystemFileHandle.prototype.createWritable = async () => {
+        window.attemptedPieceWrites++;
+        throw new DOMException("Full disk", "QuotaExceededError");
+      };
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...args) {
+        if (String(args[1]).startsWith("file:")) throw new DOMException("Full disk", "QuotaExceededError");
+        return put.apply(this, args);
+      };
+    });
+    await page.locator("#fileInput").setInputFiles({
+      name: "quota.txt", mimeType: "text/plain", buffer: Buffer.from("file data\n".repeat(18000)),
+    });
+    await expect(page).toHaveURL(/\/files\/[a-f0-9]{40}/);
+    await expect(page.locator(".transfer-status")).toContainText("Seeding");
+    await expect(page.getByText("The file was shared, but this browser could not save a backup.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Copy token", exact: true })).toBeVisible();
+    expect(await page.evaluate(() => window.attemptedPieceWrites)).toBe(0);
+    const id = new URL(page.url()).pathname.split("/")[2];
+    expect(await localFileCopy(page, id)).toBeNull();
+    expect(sender.pageErrors).toEqual([]);
+  } finally {
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
+test("Undo from a previous removal cannot undo a later permanent deletion", async ({ browser, application }) => {
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const redis = new Redis(application.redis);
+  const share = async () => {
+    const page = await sender.context.newPage();
+    await page.goto(application.baseURL + "/new");
+    await page.getByRole("button", { name: /New File/ }).click();
+    await page.locator("#fileInput").setInputFiles({
+      name: "again.txt", mimeType: "text/plain", buffer: Buffer.from("saved twice"),
+    });
+    await expect(page).toHaveURL(/\/files\/[a-f0-9]{40}/);
+    return page;
+  };
+  try {
+    const first = await share();
+    const id = new URL(first.url()).pathname.split("/")[2];
+    await first.getByRole("button", { name: "Delete", exact: true }).click();
+    await first.getByRole("button", { name: "Yes, delete it!" }).click();
+    const undo = first.getByRole("button", { name: "Undo", exact: true });
+    await undo.hover();
+    const second = await share();
+    expect(await localFileCopy(second, id)).toBe("saved twice");
+    expect(await redis.del("w2w:v2:share:file:" + id)).toBe(1);
+    await second.goto(application.baseURL + "/files/" + id);
+    await second.getByRole("button", { name: "Delete Permanently" }).click();
+    await expect(second).toHaveURL(application.baseURL + "/");
+    await undo.click();
+    await expect(first.getByText(/can no longer be undone/)).toBeVisible();
+    await expect(first.locator(`#sidebar nav a[href="/files/${id}"]`)).toHaveCount(0);
+    expect(await localFileCopy(first, id)).toBeNull();
+    expect(sender.pageErrors).toEqual([]);
+  } finally {
+    await redis.quit();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
+test("Cancel while waiting for a token releases the newly created seed", async ({ browser, application }) => {
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  let finish;
+  try {
+    const page = await sender.context.newPage();
+    await page.goto(application.baseURL + "/new");
+    await page.getByRole("button", { name: /New File/ }).click();
+    const hold = new Promise(resolve => { finish = resolve; });
+    await page.route(/\/api\/[^/]+\/token$/, async route => {
+      await hold;
+      await route.abort().catch(() => {});
+    });
+    await page.locator("#fileInput").setInputFiles({ name: "cancel.txt", mimeType: "text/plain", buffer: Buffer.from("cancelled") });
+    await expect(page.locator(".transfer-status")).toContainText("Seeding");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(page).toHaveURL(application.baseURL + "/");
+    await expect(page.locator(".transfer-status")).toHaveCount(0);
+    expect(await page.evaluate(async () => {
+      const dir = await navigator.storage.getDirectory();
+      for await (const name of dir.keys()) if (name.startsWith("cancel.txt - ")) return true;
+      return false;
+    })).toBe(false);
+  } finally {
+    finish?.();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
+test("an expired file with only a local backup can be restored, then permanently deleted", async ({ browser, application }) => {
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const redis = new Redis(application.redis);
+  try {
+    const seed = await sender.context.newPage();
+    await seed.goto(application.baseURL + "/new");
+    await seed.getByRole("button", { name: /New File/ }).click();
+    await seed.locator("#fileInput").setInputFiles({ name: "orphan.txt", mimeType: "text/plain", buffer: Buffer.from("recover me") });
+    await expect(seed).toHaveURL(/\/files\/[a-f0-9]{40}/);
+    const id = new URL(seed.url()).pathname.split("/")[2];
+    await seed.close();
+    const page = await sender.context.newPage();
+    await page.goto(application.baseURL + "/");
+    for (const action of ["Restore and share", "Delete Permanently"]) {
+      expect(await redis.del("w2w:v2:share:file:" + id)).toBe(1);
+      await page.evaluate(() => localStorage.removeItem("w2w.files.v1"));
+      await page.goto(application.baseURL + "/files/" + id);
+      await expect(page.getByRole("button", { name: "Restore and share" })).toBeEnabled();
+      await page.getByRole("button", { name: action }).click();
+      if (action === "Restore and share") {
+        await expect(page.getByRole("button", { name: "Seed", exact: true })).toBeVisible();
+        expect(await localFileCopy(page, id)).toBe("recover me");
+        await expect(page.locator(`nav a[href="/files/${id}"]`)).toHaveCount(1);
+      }
+    }
+    await expect(page).toHaveURL(application.baseURL + "/");
+    expect(await localFileCopy(page, id)).toBeNull();
+  } finally {
+    await redis.quit();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
+test("permanent deletion wins over a pending same-file upload but permits a fresh upload", async ({ browser, application }, testInfo) => {
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const redis = new Redis(application.redis);
+  const contents = "Re-upload after deletion";
+  const file = { name: "shared.txt", mimeType: "text/plain", buffer: Buffer.from(contents) };
+  const newDraft = async () => {
+    const tab = await sender.context.newPage();
+    await tab.goto(application.baseURL + "/new");
+    await tab.getByRole("button", { name: /New File/ }).click();
+    await expect(tab.locator("#fileInput")).toBeAttached();
+    return tab;
+  };
+  let release;
+  try {
+    const seed = await newDraft();
+    await seed.locator("#fileInput").setInputFiles(file);
+    await expect(seed).toHaveURL(/\/files\/[a-f0-9]{40}/);
+    const id = new URL(seed.url()).pathname.split("/")[2];
+    await expect.poll(() => localFileCopy(seed, id)).toBe(contents);
+    await seed.close();
+
+    const writer = await newDraft();
+    const gate = new Promise(resolve => { release = resolve; });
+    let published;
+    await writer.route(/\/api\/[^/]+\/token$/, async route => {
+      const response = await route.fetch();
+      published = await response.json();
+      await gate;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await writer.locator("#fileInput").setInputFiles(file);
+    await expect.poll(() => published?.share?.id).toBe(id);
+
+    const key = `w2w:v2:share:file:${id}`;
+    expect(await redis.del(key)).toBe(1);
+    const expired = await sender.context.newPage();
+    await expired.goto(application.baseURL + "/files/" + id);
+    await expect(expired.getByRole("button", { name: "Restore and share" })).toBeEnabled();
+    await expired.screenshot({ path: testInfo.outputPath("w2w-expired-file-before-delete.png") });
+    await expired.getByRole("button", { name: "Delete Permanently" }).click();
+    await expect(expired).toHaveURL(application.baseURL + "/");
+    const history = () => expired.evaluate(() => JSON.parse(localStorage.getItem("w2w.files.v1") || "[]"));
+    const expected = await history();
+    expect(expected.every(row => row.shareId !== id)).toBe(true);
+    expect(await localFileCopy(expired, id)).toBeNull();
+    release();
+    await expect(writer.getByText("This transfer stopped before the token arrived.")).toBeVisible();
+    await expect(writer.getByText(/File seeded!/)).toHaveCount(0);
+    expect(await localFileCopy(expired, id)).toBeNull();
+    expect(await history()).toEqual(expected);
+    expect(await redis.exists(key)).toBe(0);
+    await expired.screenshot({ path: testInfo.outputPath("w2w-expired-file-after-delete.png") });
+
+    const fresh = await newDraft();
+    await fresh.locator("#fileInput").setInputFiles(file);
+    await expect(fresh).toHaveURL(new RegExp("/files/" + id));
+    await expect.poll(() => localFileCopy(fresh, id)).toBe(contents);
+    expect((await history()).filter(row => row.shareId === id)).toHaveLength(1);
+    expect(sender.pageErrors).toEqual([]);
+  } finally {
+    release?.();
+    await redis.quit();
     await sender.stop();
     await tracker.stop();
   }

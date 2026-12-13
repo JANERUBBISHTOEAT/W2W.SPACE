@@ -413,3 +413,15 @@ test("anonymous share identity and token storage", { timeout: 60000 }, async (t)
     assert.equal(await redis.dbsize(), 6, 'failure must not leak a record or a new alias');
   `));
 });
+
+test("URLSearchParams magnets preserve tracker parameters and expose a WebTorrent-compatible hash", async t => {
+  const run = await storageCases(t);
+  await run(`
+    const id = '5'.repeat(40);
+    const fields = new URLSearchParams({ xt: 'urn:btih:' + id, dn: 'Encoded sample.txt', tr: 'wss://tracker.invalid/path?foo=bar' });
+    const result = await publishShare({ magnet: 'magnet:?' + fields });
+    assert.equal(result.id, id);
+    assert.ok(result.magnet.startsWith('magnet:?xt=urn:btih:' + id));
+    assert.equal(new URL(result.magnet).searchParams.get('tr'), fields.get('tr'));
+  `);
+});

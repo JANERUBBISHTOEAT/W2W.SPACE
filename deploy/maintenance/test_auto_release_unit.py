@@ -190,9 +190,19 @@ class ComposeTemplateTests(unittest.TestCase):
         model = subprocess.run(
             ["docker", "compose", "--env-file", os.devnull, "-f", str(compose), "config", "--format", "json"],
             check=True, capture_output=True, text=True, env=settings)
-        proxy = json.loads(model.stdout)["services"]["nginx-proxy"]
+        services = json.loads(model.stdout)["services"]
+        self.assertEqual(services["remix"]["ports"][0]["host_ip"], "127.0.0.1")
+        self.assertEqual(services["remix"]["ports"][0]["target"], 3000)
+        self.assertEqual(services["remix"]["environment"]["VIRTUAL_PORT"], "3000")
+        proxy = services["nginx-proxy"]
         self.assertEqual(proxy["image"], MAINTENANCE.IMAGE)
         self.assertEqual(proxy["environment"]["TRUST_DOWNSTREAM_PROXY"], "false")
+        settings.update(W2W_REDIS_IMAGE="redis@sha256:" + "1" * 64,
+                        W2W_ACME_IMAGE="nginxproxy/acme-companion@sha256:" + "2" * 64)
+        pinned = subprocess.run(model.args, check=True, capture_output=True, text=True, env=settings)
+        selected = json.loads(pinned.stdout)["services"]
+        self.assertEqual(selected["redis"]["image"], settings["W2W_REDIS_IMAGE"])
+        self.assertEqual(selected["nginx-proxy-acme"]["image"], settings["W2W_ACME_IMAGE"])
 
 
 class VirtualHostPreflightTests(unittest.TestCase):
