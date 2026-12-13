@@ -12,7 +12,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { resolveToken } from "~/utils/share.server";
-import { beginFileReceive, createPastedFile, rememberShare, withFileHistoryLock } from "~/utils/files.local";
+import { beginFileReceive, createPastedFile, withFileHistoryLock } from "~/utils/files.local";
 import type { PublicShare } from "~/utils/files.local";
 import { receiveFile } from "~/utils/webtorrent.client";
 import { DownloadLinks } from "~/components/TransferStatus";
@@ -129,7 +129,7 @@ export default function Index() {
               // Removing a known personal record while peers are unavailable
               // must not be undone by delayed torrent metadata.
               const share = result.share;
-              await withFileHistoryLock(() => {
+              await withFileHistoryLock(({ rememberShare }) => {
                 if (!isCurrent()) return;
                 rememberShare(share, "receive");
                 backup();
@@ -160,7 +160,7 @@ export default function Index() {
       status("Share found. Connecting to peers…");
       const share = result.share;
       await intent.identify(share.id);
-      const accepted = await withFileHistoryLock(() => {
+      const accepted = await withFileHistoryLock(({ rememberShare }) => {
         if (!current() || !intent.allows(share.id)) return;
         try { rememberShare(share, "receive"); } catch { /* Storage failure must not stop an accepted download. */ }
         return { transfer: receiveFile(share.magnet) };
@@ -198,15 +198,16 @@ export default function Index() {
   useEffect(() => () => clearTimeout(debounceRef.current), []);
 
   useEffect(() => {
-    const handlePaste = (event: ClipboardEvent) => {
+    const handlePaste = async (event: ClipboardEvent) => {
       const target = event.target;
       if (target instanceof HTMLElement && (target.closest("textarea, [contenteditable=true]") || (target instanceof HTMLInputElement && target.name !== "token"))) return;
       const file = event.clipboardData?.files.item(0);
       if (file) {
         event.preventDefault();
         try {
-          const draft = createPastedFile(file);
-          navigate(`/files/${draft.id}/edit`);
+          const isCurrentPage = capturePage();
+          const draft = await createPastedFile(file);
+          if (isCurrentPage()) navigate(`/files/${draft.id}/edit`);
         } catch {
           // The local store reports write failures to the user.
         }
@@ -228,7 +229,7 @@ export default function Index() {
     };
     document.addEventListener("paste", handlePaste);
     return () => document.removeEventListener("paste", handlePaste);
-  }, [handleDownload, navigate]);
+  }, [capturePage, handleDownload, navigate]);
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);

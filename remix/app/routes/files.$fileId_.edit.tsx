@@ -10,7 +10,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { fileIconMap, FIELD_MAX_SIZE } from "~/utils/constants";
-import { copyFileToken, completeFilePublication, getLocalFile, removeLocalFile, updateFileDetails, takePastedFile, useLocalFile } from "~/utils/files.local";
+import { beginFileReceive, copyFileToken, completeFilePublication, getLocalFile, withFileHistoryLock, updateFileDetails, takePastedFile, useLocalFile } from "~/utils/files.local";
 import type { FileDetails, LocalFile, PublicShare } from "~/utils/files.local";
 import { seedFile } from "~/utils/webtorrent.client";
 import type { BrowserTorrent } from "~/utils/webtorrent.client";
@@ -56,12 +56,15 @@ function Editor({ savedFile, verifiedShare, refresh }: { savedFile: LocalFile; v
     const original = getLocalFile(savedFile.id);
     if (!original) return;
     const isCurrentPage = capturePage();
+    const publication = beginFileReceive(original.shareId);
     setFile(selectedFile);
     const controller = new AbortController();
     seedController.current = controller;
     const params = original.share ? new URL(original.share.magnet).searchParams : undefined;
     const trackers = params?.getAll("tr");
+    let unpublished: BrowserTorrent | undefined;
     const seedPromise = seedFile(selectedFile, params?.get("dn") || undefined, {
+      onCreated: torrent => { unpublished = torrent; },
       expectedInfoHash: original.shareId,
       announce: trackers?.length ? trackers : undefined,
       signal: controller.signal,
@@ -78,25 +81,42 @@ function Editor({ savedFile, verifiedShare, refresh }: { savedFile: LocalFile; v
       if (!response.ok || typeof result.token !== "string" || !result.token || !result.share) {
         throw new Error(result.error || "Could not obtain a share token");
       }
+      controller.signal.throwIfAborted();
+      if (readyTorrent.destroyed) throw new Error("This transfer stopped before the token arrived.");
+      unpublished = undefined;
       // Publication may finish after navigation. Keep the local record,
       // but do not resurrect a draft the user explicitly removed.
-      const localFile = await completeFilePublication(result.share, savedFile.id, editsRef.current);
+      const details = editsRef.current;
+      let backupFailed = false;
+      const localFile = await completeFilePublication(result.share, savedFile.id, details, publication);
       if (localFile) {
+        const hash = result.share.id;
+        const stillCurrent = () => publication.allows(hash) && getLocalFile(localFile.id)?.shareId === hash;
         try {
           await saveBackup("file", result.share.id, {
             name: readyTorrent.name, torrentFile: readyTorrent.torrentFile, entries: [{ name: readyTorrent.name, blob: selectedFile }],
-          }, () => getLocalFile(localFile.id)?.shareId === localFile.shareId);
-        } catch { toast.error("The file was shared, but this browser could not save a backup."); }
-        if (isCurrentPage() && getLocalFile(localFile.id)?.shareId === localFile.shareId) {
+          }, stillCurrent);
+        } catch { backupFailed = true; }
+        if (isCurrentPage() && stillCurrent() && editsRef.current === details) {
           navigate(`/files/${localFile.shareId || localFile.id}/?message=File+saved`);
         }
       }
-      return result.share;
-    }).finally(() => { seedController.current = undefined; });
+      if (readyTorrent.destroyed) throw new Error("This transfer stopped while saving your browser copy.");
+      return { share: result.share, backupFailed };
+    }).catch((error: unknown) => {
+      // A duplicate selection can return another live transfer. Cancel only
+      // a torrent created by this attempt before publication was confirmed.
+      if (unpublished && !unpublished.destroyed) unpublished.destroy();
+      if (mountedRef.current) { setTorrent(undefined); setFile(null); }
+      throw error;
+    }).finally(() => { publication.close(); seedController.current = undefined; });
+    const toastId = crypto.randomUUID();
     toast.promise(seedPromise, {
+      id: toastId, testId: toastId,
       loading: "Seeding...",
-      success: (share) => ({
-        message: "File seeded! Your link is ready for sharing 🎉",
+      success: ({ share, backupFailed }) => ({
+        message: backupFailed ? "The file was shared, but this browser could not save a backup." : "File seeded! Your link is ready for sharing 🎉",
+        ...(backupFailed ? { type: "warning" as const, duration: Infinity } : {}),
         action: {
           label: "Copy token",
           onClick: () => { void copyFileToken(share); },
@@ -216,13 +236,17 @@ function Editor({ savedFile, verifiedShare, refresh }: { savedFile: LocalFile; v
       <input type="hidden" name="fileSize" value={file?.size ?? savedFile.share?.size ?? 0} />
       <p>
         <button type="submit">Save</button>
-        <button type="button" onClick={() => {
+        <button type="button" onClick={async () => {
           seedController.current?.abort(new Error("Seeding cancelled."));
-          const current = getLocalFile(savedFile.id);
-          if (!current?.shareId) {
-            removeLocalFile(savedFile.id);
-            navigate("/?message=Aborted");
-          } else navigate(`/files/${current.shareId}`);
+          const isCurrentPage = capturePage();
+          try {
+            const shareId = await withFileHistoryLock(({ removeLocalFile }) => {
+              const current = getLocalFile(savedFile.id);
+              if (current && !current.shareId) removeLocalFile(savedFile.id);
+              return current?.shareId;
+            });
+            if (isCurrentPage()) navigate(shareId ? `/files/${shareId}` : "/?message=Aborted");
+          } catch { toast.error("Could not clear the draft in this browser."); }
         }}>Cancel</button>
       </p>
     </Form>

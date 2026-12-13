@@ -1,5 +1,7 @@
 import {
   type ActionFunctionArgs,
+  type ClientActionFunctionArgs,
+  type ClientLoaderFunctionArgs,
   type LoaderFunctionArgs,
   data,
   redirect,
@@ -24,14 +26,37 @@ import { getTextTitle } from "~/utils/text-title";
 import { readTextSaveForm } from "~/utils/request-body.server";
 import { ShareConflictError, ShareValidationError } from "~/utils/share.server";
 import { isTextLanguage, textLanguages, type TextLanguage } from "~/utils/text-language";
-import { deleteBackup, getBackup, moveRestoredTextBackup, saveTextBackup, useBackupAvailability, type TextBackup } from "~/utils/share-backups";
-import { forgetText, getLocalText, rememberText, setTextAvailability, useLocalTexts, type TextSummary } from "~/utils/texts.local";
+import { deleteTextBackup, getBackup, moveRestoredTextBackup, saveTextBackup, useBackupAvailability, type TextBackup } from "~/utils/share-backups";
+import { rememberText, setTextAvailability, useLocalTexts, type TextSummary } from "~/utils/texts.local";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
   const textId = params.textId || "";
   const text = textId ? await getTextByTextId(textId) : null;
   return data({ text, textId }, { status: text ? 200 : 410, headers: { "Cache-Control": "no-store" } });
 };
+
+// Keep a network error in the mounted editor. Letting the router swap in an
+// error boundary would discard changes before the user can retry or copy them.
+export async function clientAction({ request, serverAction }: ClientActionFunctionArgs) {
+  try { return await serverAction<typeof action>(); }
+  catch (error) {
+    if (request.signal.aborted || error instanceof Response) throw error;
+    return data({ success: false, message: "Could not reach the server. Your edits are still here. Reconnect and try again." }, { status: 503 });
+  }
+}
+
+type LoadedText = NonNullable<Awaited<ReturnType<typeof getTextByTextId>>>;
+let mountedText: LoadedText | undefined;
+
+export async function clientLoader({ params, request, serverLoader }: ClientLoaderFunctionArgs) {
+  try { return { ...await serverLoader<typeof loader>(), refreshFailed: false }; }
+  catch (error) {
+    // A successful save may be followed by a failed revalidation. The cached
+    // snapshot is scoped to this mounted tab and never serves a different ID.
+    if (request.signal.aborted || !mountedText || mountedText.id !== params.textId) throw error;
+    return { text: mountedText, textId: mountedText.id, refreshFailed: true };
+  }
+}
 
 interface ActionData { success?: boolean; expired?: boolean; conflict?: boolean; message?: string; text?: TextSummary }
 
@@ -86,16 +111,18 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
 };
 
 export default function TextRoute() {
-  const { text, textId } = useLoaderData<typeof loader>();
-  return <TextSession key={textId} textId={textId} text={text} />;
+  const { text, textId, refreshFailed } = useLoaderData<typeof clientLoader>();
+  useEffect(() => {
+    mountedText = text ?? undefined;
+    return () => { mountedText = undefined; };
+  }, [text]);
+  return <TextSession key={textId} textId={textId} text={text} refreshFailed={refreshFailed} />;
 }
 
-type LoadedText = NonNullable<Awaited<ReturnType<typeof getTextByTextId>>>;
-
-function TextSession({ text, textId }: { text: LoadedText | null; textId: string }) {
+function TextSession({ text, textId, refreshFailed }: { text: LoadedText | null; textId: string; refreshFailed: boolean }) {
   // This buffer survives editor unmount on expiry, but never leaves the tab.
   const pending = useRef<TextBackup | null>(null);
-  return text ? <TextEditor text={text} pending={pending} /> : <>
+  return text ? <TextEditor text={text} pending={pending} refreshFailed={refreshFailed} /> : <>
     {pending.current && <RecoverEdits copy={pending.current} />}
     <ExpiredText textId={textId} />
   </>;
@@ -123,7 +150,7 @@ function RecoverEdits({ copy }: { copy: TextBackup }) {
       let stored = true;
       try { await saveTextBackup(restored.id, { ...copy, title: copy.title?.trim() || undefined }, restored.revision ?? 0); }
       catch { stored = false; }
-      try { rememberText(restored); }
+      try { await rememberText(restored); }
       catch { stored = false; }
       const path = `/texts/${restored.id}`;
       if (stored) showRestored(path, "Your edits were published with a new share link.");
@@ -148,7 +175,7 @@ function ExpiredText({ textId }: { textId: string }) {
   const availability = useBackupAvailability("text", textId);
   const hasLocalCopyOrHistory = !!saved || availability === "available";
   useEffect(() => {
-    if (textId) try { setTextAvailability([textId], [textId]); } catch { /* The expiry page still works. */ }
+    if (textId) void setTextAvailability([textId], [textId]).catch(() => {});
   }, [textId]);
   return <DeletedShare
     itemName={saved?.title}
@@ -156,8 +183,7 @@ function ExpiredText({ textId }: { textId: string }) {
     availability={availability}
     onRemove={hasLocalCopyOrHistory ? async () => {
       const isCurrentPage = capturePage();
-      await deleteBackup("text", textId);
-      forgetText(textId);
+      await deleteTextBackup(textId, "permanent");
       if (isCurrentPage()) navigate("/");
       toast.success("Removed from your list and this browser.");
     } : undefined}
@@ -168,12 +194,12 @@ function ExpiredText({ textId }: { textId: string }) {
       const restored = await publishCopy(copy);
       const path = `/texts/${restored.id}`;
       try {
-        const moved = await moveRestoredTextBackup(textId, restored.id, copy, restored.revision ?? 0, () => {
-          rememberText(restored);
-          forgetText(textId);
-        });
-        if (!moved) {
-          toast.info("The new share was published. Your local copy was removed while restoring.", {
+        const outcome = await moveRestoredTextBackup(textId, restored, copy);
+        if (outcome !== "moved") {
+          const message = outcome === "updated"
+            ? "A newer local copy was kept. Restore again to share the latest version."
+            : "The new share was published. Your local copy was removed while restoring.";
+          toast.info(message, {
             action: { label: "Open new share", onClick: () => navigate(path) },
           });
           return;
@@ -204,7 +230,7 @@ async function copyTextToken({ id, token }: Pick<TextSummary, "id" | "token">, s
   }
 }
 
-function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefObject<TextBackup | null> }) {
+function TextEditor({ text, pending, refreshFailed }: { text: LoadedText; pending: MutableRefObject<TextBackup | null>; refreshFailed: boolean }) {
   const capturePage = usePageNavigation();
   const submit = useSubmit();
   const navigation = useNavigation();
@@ -237,16 +263,11 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
   useEffect(() => {
     if (text.draft) return;
     const summary = { id: text.id, title: savedTitle, revision: text.revision ?? 0, token: text.token, lastAccessedAt: text.lastAccessedAt };
-    let historyWritten = true;
-    try { rememberText(summary); }
-    catch { historyWritten = false; }
-    void saveTextBackup(text.id, { content: text.content, title: text.title, language: text.language }, summary.revision)
-      .then(() => {
-        if (historyWritten && !getLocalText(text.id)) {
-          try { rememberText(summary); }
-          catch { /* The history store reports its own write failures. */ }
-        }
-      }, () => toast.error("Could not back up this text in this browser."));
+    void saveTextBackup(text.id, { content: text.content, title: text.title, language: text.language }, summary.revision, summary)
+      .catch(() => {
+        void rememberText(summary).catch(() => {});
+        toast.error("Could not back up this text in this browser.");
+      });
   }, [text, savedTitle]);
   useEffect(() => {
     // Loaders can run for revalidation and prefetch. Only a mounted document
@@ -281,22 +302,37 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
     submit(formData, { method: "post", action: `/texts/${text.id}` });
   }, [busy, bodyEdit, editedTitle, editedLanguage, submit, text.id, text.contentVersion]);
 
+  const waitingForRefresh = useRef<TextSummary>();
+  useEffect(() => {
+    const saved = waitingForRefresh.current;
+    if (!saved || refreshFailed) return;
+    waitingForRefresh.current = undefined;
+    if (saved.revision !== text.revision) return;
+    setBodyEdit(edit => !edit || edit.value === text.content ? null
+      : { ...edit, original: text.content, version: text.contentVersion ?? "0" });
+    setEditedTitle(value => value === saved.title ? null : value);
+    setEditedLanguage(value => value === text.language ? null : value);
+  }, [refreshFailed, text]);
+
   const shownActionDataRef = useRef<typeof actionData>(undefined);
   const lastSavedToastId = useRef<string | number>();
   useEffect(() => {
-    if (!actionData) return;
+    if (!actionData || navigation.state !== "idle") return;
     if (shownActionDataRef.current === actionData) return;
     shownActionDataRef.current = actionData;
     setIsSaving(false);
     setIsCancelling(false);
     if (actionData.success) {
+      if (refreshFailed) {
+        waitingForRefresh.current = actionData.text;
+        toast.warning("Saved, but the latest version could not load. Your edits are still here.");
+        return;
+      }
       if (actionData.text) {
         setBodyEdit(null);
         setConflict(false);
         setEditedTitle(null);
         setEditedLanguage(null);
-        try { rememberText(actionData.text); }
-        catch { /* The history store displays a storage error; the server save succeeded. */ }
       }
       const msg = actionData.message || "Saved successfully";
       const saved = actionData.text;
@@ -319,7 +355,7 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
     } else if (actionData.message) {
       toast.error(actionData.message);
     }
-  }, [actionData, revalidate]);
+  }, [actionData, refreshFailed, revalidate, navigation.state]);
 
   const handleEditorChange = (value: string | undefined) => {
     if (value !== undefined) {
@@ -359,7 +395,7 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
     if (busy) return;
     if (!text.draft) {
       const isCurrentPage = capturePage();
-      try { await deleteBackup("text", text.id); forgetText(text.id); }
+      try { await deleteTextBackup(text.id, "from-list"); }
       catch { toast.error("Could not remove this browser’s copy."); return; }
       toast.success("Removed from your list. The share link still works.");
       if (isCurrentPage()) navigate("/");
@@ -371,6 +407,10 @@ function TextEditor({ text, pending }: { text: LoadedText; pending: MutableRefOb
 
   return (
     <div id="text-editor-container">
+      {refreshFailed && <section role="alert" aria-label="Refresh failed">
+        <p>Could not refresh this share. Your edits are still here.</p>
+        <button type="button" disabled={busy} onClick={() => void revalidate()}>Retry loading</button>
+      </section>}
       {conflict && <section role="alert" aria-label="Text save conflict">
         <p>Someone else saved a newer version. Copy your edits before loading their text.</p>
         <button type="button" disabled={busy} onClick={() => {

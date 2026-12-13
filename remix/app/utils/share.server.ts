@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { config } from "dotenv";
 import Redis from "ioredis";
 import { FIELD_MAX_SIZE, MAGNET_MAX_SIZE, TEXT_MAX_SIZE } from "./constants";
-import { normalizeInfoHash } from "./infohash";
+import { normalizeInfoHash, normalizeMagnet } from "./infohash";
 import { isTextLanguage, type TextLanguage } from "./text-language";
 export { normalizeInfoHash } from "./infohash";
 
@@ -10,6 +10,13 @@ config();
 const redis = new Redis({
   host: process.env.REDIS_HOST || "localhost",
   port: Number(process.env.REDIS_PORT || 6379),
+  // Fail before the container's four-second readiness deadline. Do not replay
+  // unconfirmed writes on a later connection.
+  connectTimeout: 1500,
+  commandTimeout: 2500,
+  maxRetriesPerRequest: 1,
+  autoResendUnfulfilledCommands: false,
+  retryStrategy: attempt => Math.min(100 * attempt, 750),
 });
 
 export const SHARE_TTL_SECONDS = 30 * 24 * 60 * 60;
@@ -36,25 +43,14 @@ function checkedString(value: unknown, name: string, limit = FIELD_MAX_SIZE): st
 }
 
 export function parseMagnet(value: unknown): { id: string; magnet: string; filename: string; size: number } {
-  const magnet = checkedString(value, "magnet link", MAGNET_MAX_SIZE).trim();
-  let url: URL;
-  try { url = new URL(magnet); } catch { throw new ShareValidationError("A valid magnet link is required"); }
-  if (url.protocol !== "magnet:" || !magnet.startsWith("magnet:?")) {
-    throw new ShareValidationError("A valid magnet link is required");
-  }
-  const hashes = url.searchParams.getAll("xt")
-    .filter((topic) => /^urn:btih:/i.test(topic))
-    .map((topic) => {
-      try { return normalizeInfoHash(topic.slice(9)); }
-      catch { throw new ShareValidationError("A valid BitTorrent infoHash is required"); }
-    });
-  if (!hashes.length || hashes.some((hash) => hash !== hashes[0])) {
-    throw new ShareValidationError("One unambiguous BitTorrent infoHash is required");
-  }
-  const size = Number(url.searchParams.get("xl") || 0);
+  const input = checkedString(value, "magnet link", MAGNET_MAX_SIZE).trim();
+  let parsed: ReturnType<typeof normalizeMagnet>;
+  try { parsed = normalizeMagnet(input); }
+  catch (error) { throw new ShareValidationError(error instanceof Error ? error.message : "A valid magnet link is required"); }
+  const size = Number(parsed.params.get("xl") || 0);
   return {
-    id: hashes[0], magnet,
-    filename: checkedString(url.searchParams.get("dn") || "", "filename"),
+    id: parsed.id, magnet: checkedString(parsed.magnet, "magnet link", MAGNET_MAX_SIZE),
+    filename: checkedString(parsed.params.get("dn") || "", "filename"),
     size: Number.isSafeInteger(size) && size >= 0 ? size : 0,
   };
 }
@@ -407,4 +403,6 @@ export async function resolveToken(token: string, touch = false, referenceOnly =
   return null;
 }
 
-export async function checkShareStorage() { await redis.ping(); }
+export async function checkShareStorage() {
+  if (redis.status !== "ready" || await redis.ping() !== "PONG") throw new Error("Share storage unavailable");
+}

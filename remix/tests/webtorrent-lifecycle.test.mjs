@@ -109,7 +109,7 @@ function fixture(client = new FakeClient()) {
     module: { exports: {} },
     testClient: client,
     clientConstructions: 0,
-    testToast: Object.fromEntries(["loading", "success", "error", "dismiss"].map((kind) => [
+    testToast: Object.fromEntries(["loading", "success", "error", "dismiss", "warning"].map((kind) => [
       kind,
       (...args) => toastCalls.push({ kind, args }),
     ])),
@@ -183,6 +183,37 @@ test("concurrent hex/base32 magnets with different trackers share one download",
   for (const torrent of results) assert.equal(torrent, client.nextTorrent);
   assert.equal(api.getTransferSnapshot().preparing, 0);
   assert.equal(api.getTransferSnapshot().downloading, 1);
+});
+
+test("a later encoded magnet restarts stalled discovery with the missing tracker", async () => {
+  const { api, client } = fixture();
+  const first = await api.receiveFile(magnet);
+  first.numPeers = 0;
+  client.nextTorrent = new FakeTorrent();
+  const encoded = "magnet:?" + new URLSearchParams({ xt: "urn:btih:" + hash, tr: "wss://local.invalid/example" });
+  const retry = await api.receiveFile(encoded);
+  assert.equal(first.destroyed, true);
+  assert.equal(retry.destroyed, false);
+  assert.equal(client.addCalls.length, 2);
+  assert.equal(client.addCalls[1], magnet + "&tr=wss%3A%2F%2Flocal.invalid%2Fexample");
+  assert.equal(api.getTransferSnapshot().downloading, 1);
+  await api.receiveFile(encoded);
+  assert.equal(client.addCalls.length, 2);
+});
+
+test("dismissing download progress silences updates without cancelling the transfer", async () => {
+  const { api, toastCalls, timers } = fixture();
+  const torrent = await api.receiveFile(magnet);
+  const progress = toastCalls.find(call => call.kind === "loading");
+  progress.args[1].onDismiss();
+  torrent.emit("download", 1000);
+  assert.equal(toastCalls.filter(call => call.kind === "loading").length, 1);
+  assert.equal(torrent.destroyed, false);
+  torrent.done = true;
+  torrent.emit("done");
+  await setImmediate();
+  assert.equal(timers.size, 0);
+  assert.equal(toastCalls.filter(call => call.kind === "success").length, 1);
 });
 
 test("completion changes download to seeding and saves each file only once", async () => {
@@ -304,6 +335,7 @@ test("explicit cancellation ends preparation and destroys only the pending seed"
 test("a duplicate seed returning an incomplete download rejects without interrupting it", { timeout: 5000 }, async () => {
   const { api, client, timers } = fixture();
   const downloading = await api.receiveFile(magnet);
+  const activeTimers = [...timers.keys()];
   client.seedImplementation = (_file, callback) => {
     const temporary = new FakeTorrent();
     queueMicrotask(() => { temporary.destroy(); callback(downloading); });
@@ -315,7 +347,7 @@ test("a duplicate seed returning an incomplete download rejects without interrup
   assert.equal(api.getTransferSnapshot().downloading, 1);
   assert.equal(api.getTransferSnapshot().seeding, 0);
   assert.equal(api.getTransferSnapshot().preparing, 0);
-  assert.equal(timers.size, 0);
+  assert.deepEqual([...timers.keys()], activeTimers, "only the original receive watchdog stays active");
 });
 
 test("seed callbacks returning a different existing torrent register it only once", { timeout: 5000 }, async () => {

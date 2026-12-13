@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import bencode from "bencode";
 import createTorrent from "create-torrent";
-import { filesFromBackup } from "../app/utils/share-backups.ts";
+import { filesFromBackup } from "../app/utils/file-backup.ts";
 
 const digest = value => createHash("sha1").update(value).digest();
 let result;

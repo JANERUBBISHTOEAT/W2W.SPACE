@@ -25,7 +25,7 @@ services:
 
   # reverse proxy let's encrypt companion
   nginx-proxy-acme:
-    image: nginxproxy/acme-companion
+    image: ${W2W_ACME_IMAGE:-nginxproxy/acme-companion}
     container_name: nginx-proxy-acme
     restart: always
     logging:
@@ -67,11 +67,12 @@ services:
     depends_on:
       - redis
     ports:
-      - "3000:3000"
+      # The reverse proxy connects over the Compose network.
+      - "127.0.0.1:3000:3000"
 
   # Redis database
   redis:
-    image: redis
+    image: ${W2W_REDIS_IMAGE:-redis}
     container_name: redis
     restart: always
     logging:

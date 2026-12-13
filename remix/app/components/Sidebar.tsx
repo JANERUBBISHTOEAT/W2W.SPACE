@@ -51,14 +51,25 @@ export default function Sidebar({ items, searching }: { items: SidebarItem[]; se
   const location = useLocation();
   const navigate = useNavigate();
   const navigationType = useNavigationType();
-  const [q, setQuery] = useState(() => new URLSearchParams(location.search).get("q") ?? "");
+  const [q, setQuery] = useState("");
+  const editingSearch = useRef(false);
   useEffect(() => {
-    // The input may already be ahead of a completed search navigation.
-    // Opening a link or traversing history restores the destination's filter.
-    if (navigationType === "POP" || !location.state?.sidebarSearch) {
-      setQuery(new URLSearchParams(location.search).get("q") ?? "");
+    const saved = location.state?.sidebarSearch;
+    const params = new URLSearchParams(location.search);
+    const legacy = params.get("q");
+    if (legacy !== null) {
+      // Keep old bookmarks usable, but retire the query parameter immediately.
+      params.delete("q");
+      editingSearch.current = true;
+      setQuery(legacy);
+      void navigate({ search: params.toString(), hash: location.hash }, {
+        replace: true, state: { ...location.state, sidebarSearch: legacy }, preventScrollReset: true,
+      });
+    } else if (navigationType === "POP" || typeof saved !== "string") {
+      editingSearch.current = typeof saved === "string";
+      setQuery(typeof saved === "string" ? saved : "");
     }
-  }, [location, navigationType]);
+  }, [location, navigationType, navigate]);
   const query = q.toLowerCase();
   const visibleItems = !query ? items : items.filter(item => {
     const label = item.kind === "file"
@@ -69,9 +80,13 @@ export default function Sidebar({ items, searching }: { items: SidebarItem[]; se
   function search(value: string) {
     setQuery(value);
     if (location.pathname === "/") {
-      navigate({ search: new URLSearchParams({ q: value }).toString() }, {
-        replace: new URLSearchParams(window.location.search).has("q"),
-        state: { sidebarSearch: true }, preventScrollReset: true,
+      // Browser history preserves Back/Forward without putting a local filter
+      // into document requests, referrers or a copied share link.
+      const replace = editingSearch.current;
+      editingSearch.current = true;
+      void navigate({ search: "", hash: location.hash }, {
+        replace,
+        state: { ...location.state, sidebarSearch: value }, preventScrollReset: true,
       });
     }
   }
@@ -265,7 +280,7 @@ export default function Sidebar({ items, searching }: { items: SidebarItem[]; se
         </button>
         <form id="search-form" onSubmit={(event) => event.preventDefault()} role="search">
           <input ref={searchRef} id="q" className={searching ? "loading" : ""} value={q} onChange={(event) => search(event.currentTarget.value)}
-            aria-label="Search files" placeholder="Search" type="search" name="q" />
+            aria-label="Search files" placeholder="Search" type="search" autoComplete="off" />
           <div id="search-spinner" hidden={!searching} aria-hidden />
         </form>
         <Form className="sidebar-new-form" method="get" action="/new" onSubmit={closeDrawer}>

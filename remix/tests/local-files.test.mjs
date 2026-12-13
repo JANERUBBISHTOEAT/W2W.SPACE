@@ -52,13 +52,13 @@ const share = {
   lastAccessedAt: "2026-11-06T00:00:00.000Z",
 };
 
-test("drafts have a stable local URL before a share or token exists", () => {
+test("drafts have a stable local URL before a share or token exists", async () => {
   const { store } = browser();
-  const draft = store.createLocalFile();
+  const draft = await store.createLocalFile();
   assert.match(draft.id, /^[a-f0-9-]{36}$/);
   assert.equal(draft.shareId, undefined);
   assert.equal(draft.share, undefined);
-  const bound = store.rememberShare(share, "seed", draft.id);
+  const bound = await store.rememberShare(share, "seed", draft.id);
   assert.equal(bound.id, draft.id);
   assert.equal(bound.shareId, share.id);
   assert.equal(store.getLocalFile(share.id).id, draft.id);
@@ -66,13 +66,13 @@ test("drafts have a stable local URL before a share or token exists", () => {
   assert.equal(store.listLocalFiles().length, 1);
 });
 
-test("pasted files are consumed once by their own draft in the originating tab", () => {
+test("pasted files are consumed once by their own draft in the originating tab", async () => {
   const first = browser();
   const second = browser(first.records);
   const firstFile = new File(["first payload"], "first.txt");
   const secondFile = new File(["second payload"], "second.txt");
-  const firstDraft = first.store.createPastedFile(firstFile);
-  const secondDraft = second.store.createPastedFile(secondFile);
+  const firstDraft = await first.store.createPastedFile(firstFile);
+  const secondDraft = await second.store.createPastedFile(secondFile);
 
   assert.equal(second.store.getLocalFile(firstDraft.id).displayName, firstFile.name);
   assert.equal(second.store.takePastedFile(firstDraft.id), undefined);
@@ -82,76 +82,76 @@ test("pasted files are consumed once by their own draft in the originating tab",
   assert.equal(first.store.takePastedFile(firstDraft.id), undefined);
 });
 
-test("personal metadata is isolated across browsers and deletion leaves the shared record intact", () => {
+test("personal metadata is isolated across browsers and deletion leaves the shared record intact", async () => {
   const first = browser().store;
   const second = browser().store;
-  const a = first.rememberShare(share);
-  const b = second.rememberShare(share);
-  first.putLocalFile({ ...a, displayName: "My name", notes: "Private note", favorite: true });
-  first.rememberShare({ ...share, lastAccessedAt: "2026-11-07T00:00:00.000Z" });
+  const a = await first.rememberShare(share);
+  const b = await second.rememberShare(share);
+  await first.putLocalFile({ ...a, displayName: "My name", notes: "Private note", favorite: true });
+  await first.rememberShare({ ...share, lastAccessedAt: "2026-11-07T00:00:00.000Z" });
   assert.equal(first.getLocalFile(a.id).notes, "Private note");
   assert.equal(first.getLocalFile(a.id).displayName, "My name");
   assert.equal(first.getLocalFile(a.id).favorite, true);
   assert.equal(second.getLocalFile(b.id).notes, "");
   assert.equal(second.getLocalFile(b.id).displayName, "original.txt");
-  first.removeLocalFile(a.id);
+  await first.removeLocalFile(a.id);
   assert.equal(first.listLocalFiles().length, 0);
   assert.equal(second.listLocalFiles().length, 1);
   assert.equal(share.filename, "original.txt");
   assert.equal("notes" in share, false);
 });
 
-test("repeated publication reuses personal metadata and removes only the duplicate draft", () => {
+test("repeated publication reuses personal metadata and removes only the duplicate draft", async () => {
   const { store } = browser();
-  const original = store.rememberShare(share);
-  store.putLocalFile({ ...original, notes: "Keep me", favorite: true });
-  const draft = store.createLocalFile();
-  const duplicate = store.rememberShare(share, "seed", draft.id);
+  const original = await store.rememberShare(share);
+  await store.putLocalFile({ ...original, notes: "Keep me", favorite: true });
+  const draft = await store.createLocalFile();
+  const duplicate = await store.rememberShare(share, "seed", draft.id);
   assert.equal(duplicate.id, original.id);
   assert.equal(duplicate.notes, "Keep me");
   assert.equal(duplicate.favorite, true);
   assert.equal(store.listLocalFiles().length, 1);
 });
 
-test("storage failure is visible and never reported as a saved record", () => {
+test("storage failure is visible and never reported as a saved record", async () => {
   const { store, storage, notifications } = browser();
   storage.setItem = () => { throw new Error("Quota exceeded"); };
-  assert.throws(() => store.createLocalFile(), /could not save your file history/);
+  await assert.rejects(store.createLocalFile(), /could not save your file history/);
   assert.equal(notifications.length, 1);
   assert.equal(store.listLocalFiles().length, 0);
 });
 
 
-test("backup writeback restores only a missing entry and never overwrites current personal metadata", () => {
+test("backup writeback restores only a missing entry and never overwrites current personal metadata", async () => {
   const { store } = browser();
-  const saved = store.rememberShare(share, "receive");
-  const other = store.createLocalFile({ displayName: "another-file.txt", notes: "unrelated" });
-  store.removeLocalFile(saved.id);
-  assert.equal(store.keepBackedUpFileInList(saved).id, saved.id);
+  const saved = await store.rememberShare(share, "receive");
+  const other = await store.createLocalFile({ displayName: "another-file.txt", notes: "unrelated" });
+  await store.removeLocalFile(saved.id);
+  assert.equal((await store.keepBackedUpFileInList(saved)).id, saved.id);
   assert.equal(store.getLocalFile(other.id).notes, "unrelated");
-  store.putLocalFile({ ...saved, displayName: "recent rename", notes: "recent notes", favorite: true });
-  assert.equal(store.keepBackedUpFileInList(saved).displayName, "recent rename");
+  await store.putLocalFile({ ...saved, displayName: "recent rename", notes: "recent notes", favorite: true });
+  assert.equal((await store.keepBackedUpFileInList(saved)).displayName, "recent rename");
   assert.equal(store.getLocalFile(share.id).notes, "recent notes");
   assert.equal(store.getLocalFile(share.id).favorite, true);
   assert.equal(store.listLocalFiles().length, 2);
 });
 
-test("a batch refresh writes only changed shares once and preserves local edits and removals", () => {
+test("a batch refresh writes only changed shares once and preserves local edits and removals", async () => {
   const { store, storage } = browser();
   const second = { ...share, id: "b".repeat(40) };
   const removed = { ...share, id: "c".repeat(40) };
-  const local = store.rememberShare(share);
-  store.rememberShare(second);
-  store.removeLocalFile(store.rememberShare(removed).id);
-  store.putLocalFile({ ...local, notes: "written during refresh", favorite: true });
+  const local = await store.rememberShare(share);
+  await store.rememberShare(second);
+  await store.removeLocalFile((await store.rememberShare(removed)).id);
+  await store.putLocalFile({ ...local, notes: "written during refresh", favorite: true });
   const set = storage.setItem;
   let writes = 0;
   storage.setItem = (...args) => { writes++; return set(...args); };
   const refreshed = { ...share, lastAccessedAt: "2026-12-01T00:00:00.000Z" };
   const atRequest = new Map(store.listLocalFiles().map(file => [file.shareId, file]));
   const results = new Map([[share.id, refreshed], [second.id, null], [removed.id, removed]]);
-  store.refreshLocalFileShares(results, atRequest);
-  store.refreshLocalFileShares(results, atRequest);
+  await store.refreshLocalFileShares(results, atRequest);
+  await store.refreshLocalFileShares(results, atRequest);
   assert.equal(writes, 1);
   assert.equal(store.getLocalFile(share.id).favorite, true);
   assert.equal(store.getLocalFile(share.id).notes, "written during refresh");
@@ -165,8 +165,8 @@ test("late publication cannot rebind or remove a draft already published by anot
     const first = browser();
     const second = browser(first.records);
     const other = { ...share, id: "b".repeat(40), filename: "other.txt" };
-    const existing = alreadyKnown ? first.store.rememberShare(other) : undefined;
-    const draft = first.store.createLocalFile({ displayName: "Custom title", notes: "private", favorite: true });
+    const existing = alreadyKnown ? await first.store.rememberShare(other) : undefined;
+    const draft = await first.store.createLocalFile({ displayName: "Custom title", notes: "private", favorite: true });
     await first.store.completeFilePublication(share, draft.id, { notes: "newer notes" });
     const later = await second.store.completeFilePublication(other, draft.id, { displayName: "stale title", notes: "stale" });
     assert.equal(first.store.listLocalFiles().length, 2);
@@ -181,14 +181,14 @@ test("late publication cannot rebind or remove a draft already published by anot
   }
 });
 
-test("late status responses cannot expire or replace a restored canonical share", () => {
+test("late status responses cannot expire or replace a restored canonical share", async () => {
   const { store } = browser();
-  const first = store.rememberShare(share);
+  const first = await store.rememberShare(share);
   const snapshot = new Map([[share.id, first]]);
   const restored = { ...share, token: "58", lastAccessedAt: "2026-12-05T11:00:00.000Z" };
-  store.rememberShare(restored);
+  await store.rememberShare(restored);
   for (const stale of [null, share]) {
-    store.refreshLocalFileShares(new Map([[share.id, stale]]), snapshot);
+    await store.refreshLocalFileShares(new Map([[share.id, stale]]), snapshot);
     assert.equal(store.getLocalFile(share.id).status, undefined);
     assert.equal(store.getLocalFile(share.id).share.token, "58");
   }
@@ -197,25 +197,25 @@ test("late status responses cannot expire or replace a restored canonical share"
 test("concurrent field updates preserve other fields and do not recreate a removed entry", async () => {
   const first = browser();
   const second = browser(first.records);
-  const file = first.store.rememberShare(share);
+  const file = await first.store.rememberShare(share);
   await Promise.all([
     first.store.updateFileDetails(file.id, { displayName: "New title" }),
     second.store.updateFileDetails(file.id, { notes: "New notes" }),
   ]);
   assert.equal(first.store.getLocalFile(file.id).displayName, "New title");
   assert.equal(first.store.getLocalFile(file.id).notes, "New notes");
-  first.store.removeLocalFile(file.id);
+  await first.store.removeLocalFile(file.id);
   await assert.rejects(second.store.updateFileDetails(file.id, { notes: "" }), /removed/);
   assert.equal(second.store.listLocalFiles().length, 0);
 });
 
 test("Undo after reopening a removed canonical share preserves its new UUID and metadata", async () => {
   const { store } = browser();
-  const removed = store.rememberShare(share);
-  store.removeLocalFile(removed.id);
-  const reopened = store.rememberShare(share);
+  const removed = await store.rememberShare(share);
+  await store.removeLocalFile(removed.id);
+  const reopened = await store.rememberShare(share);
   await store.updateFileDetails(reopened.id, { favorite: true, notes: "After reopening" });
-  const restored = store.keepBackedUpFileInList(removed);
+  const restored = await store.keepBackedUpFileInList(removed);
   assert.equal(restored.id, reopened.id);
   assert.equal(restored.favorite, true);
   assert.equal(restored.notes, "After reopening");
@@ -226,7 +226,7 @@ test("a late receive cannot claim a file another tab added and removed while its
   const first = browser();
   const second = browser(first.records);
   const cold = first.store.beginFileReceive();
-  const entry = second.store.rememberShare(share);
+  const entry = await second.store.rememberShare(share);
   const existing = first.store.beginFileReceive(share.id);
   (await second.store.prepareLocalFileRemoval(entry))();
   const retry = first.store.beginFileReceive(share.id);
@@ -235,7 +235,7 @@ test("a late receive cannot claim a file another tab added and removed while its
   assert.equal(existing.allows(share.id), false);
   assert.equal(retry.allows(share.id), true);
   assert.ok(![...first.records.values()].some(value => value.includes(share.id)), "deletion stores no usable share link");
-  second.store.keepBackedUpFileInList(entry);
+  await second.store.keepBackedUpFileInList(entry);
   assert.equal(cold.allows(share.id), false);
   assert.equal(existing.allows(share.id), false, "Undo with the same UUID does not resume the old receive");
   assert.equal(retry.allows(share.id), true);
@@ -251,7 +251,7 @@ test("a profile without writable history can receive, and a failed deletion-jour
     write(key, value);
   };
   for (const id of ["b".repeat(40), share.id]) {
-    const entry = store.rememberShare({ ...share, id });
+    const entry = await store.rememberShare({ ...share, id });
     (await store.prepareLocalFileRemoval(entry))();
   }
   await cold.identify(share.id);
@@ -267,7 +267,7 @@ test("a profile without writable history can receive, and a failed deletion-jour
 
 test("clearing the deletion journal invalidates an outstanding lookup without blocking the next receive", async () => {
   const profile = browser();
-  const entry = profile.store.rememberShare(share);
+  const entry = await profile.store.rememberShare(share);
   (await profile.store.prepareLocalFileRemoval(entry))();
   const old = profile.store.beginFileReceive();
   profile.records.clear();
@@ -329,7 +329,7 @@ test("an observed legacy UUID guards its receive, including when the old row was
   legacyWrite(profile, [record])();
   assert.equal(cold.allows(share.id), true);
   const remove = legacyWrite(profile, []);
-  const replacement = profile.store.rememberShare(share);
+  const replacement = await profile.store.rememberShare(share);
   const retry = profile.store.beginFileReceive(share.id);
   assert.notEqual(replacement.id, record.id);
   remove();

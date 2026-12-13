@@ -84,8 +84,24 @@ site data removal or private browsing can prevent retention; there is no
 synchronized backup. A historically expired item with no local bytes cannot be
 recovered.
 
-On an expired item, Delete Permanently removes the history and IndexedDB
-copy. It does not remove files saved independently to the Downloads folder.
+On a live share, removing a personal record leaves the public share available.
+A later visit or a pending backup of the latest saved text may add that text to
+history again. Older revisions cannot replace a newer saved version. Receiving
+a file again or uploading it again is a new action.
+
+On an expired item, **Delete Permanently** removes history and the IndexedDB
+copy. For a file it also stops matching transfers in updated tabs of this
+browser profile, releases download links and clears matching browser file
+pieces. Close any tabs still running an earlier build. If cleanup fails, close
+other W2W tabs and retry. Independently saved downloads and copies on other
+devices remain. Small revision and removal markers prevent delayed operations
+from putting deleted content back.
+
+A failed save leaves unsent edits in the open editor. Keep the tab open and
+retry after reconnecting. Reloading or closing the tab can lose those edits.
+If a newer text backup arrives while an older copy is being restored, both the
+newer local copy and the newly published link are kept.
+
 Restore and share explicitly publishes a new text link, or seeds the saved
 file bytes from this browser and registers the file share again. The same file
 can retain its content-based URL, but the prior short token is not guaranteed.

@@ -1,26 +1,15 @@
 import { useEffect, useState } from "react";
+import type { FileBackup } from "./file-backup";
 import type { TextLanguage } from "./text-language";
+import { withHistoryLock } from "./history-lock";
+import { LOCAL_TEXTS_KEY, textHistoryWriter, type TextSummary } from "./texts.local";
 
+export { filesFromBackup, type FileBackup } from "./file-backup";
 export type TextBackup = { content: string; revision?: number; title?: string; language?: TextLanguage };
-export type FileBackup = { name: string; torrentFile?: Uint8Array; entries: { name: string; path?: string; blob: Blob }[] };
-
-export function filesFromBackup(copy: FileBackup): File[] {
-  return copy.entries.map(({ name, path, blob }) => {
-    const file = new File([blob], name, { type: blob.type });
-    // WebTorrent paths include the torrent root. create-torrent removes that
-    // common root itself when rebuilding older backups without metainfo.
-    if (copy.entries.length > 1) {
-      const prefix = `${copy.name}/`;
-      const fullPath = path?.startsWith(prefix) ? path : prefix + (path || name);
-      Object.defineProperty(file, "fullPath", { value: fullPath });
-    }
-    return file;
-  });
-}
 type Backups = { text: TextBackup; file: FileBackup };
 type Kind = keyof Backups;
 
-async function transaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T> | undefined): Promise<T | undefined> {
+async function transaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T> | undefined, historyKey?: string): Promise<T | undefined> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open("w2w.share-backups.v1", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("copies");
@@ -28,18 +17,20 @@ async function transaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectSt
     request.onerror = request.onblocked = () => reject(request.error ?? Error("Browser storage unavailable"));
   });
   try {
-    return await new Promise<T | undefined>((resolve, reject) => {
+    const start = () => new Promise<T | undefined>((resolve, reject) => {
       const tx = db.transaction("copies", mode);
       const request = run(tx.objectStore("copies"));
       tx.oncomplete = () => resolve(request?.result);
       tx.onabort = tx.onerror = () => reject(tx.error ?? Error("Browser storage unavailable"));
     });
+    // Open first so a suspended tab cannot block another tab from deleting.
+    return await (historyKey ? withHistoryLock(historyKey, start) : start());
   } finally { db.close(); }
 }
 
-export function saveBackup(kind: "file", id: string, value: FileBackup, isCurrent?: () => boolean) {
+export function saveBackup(kind: "file", id: string, value: FileBackup, isCurrent: () => boolean) {
   return transaction("readwrite", store => {
-    if (isCurrent && !isCurrent()) return;
+    if (!isCurrent()) return;
     return store.put(value, `${kind}:${id}`);
   });
 }
@@ -66,74 +57,95 @@ function notifyTextBackup(id: string) {
   catch { /* Notification failures cannot roll back a committed backup. */ }
 }
 
-export async function saveTextBackup(id: string, copy: TextBackup, revision: number) {
+// A restored text always has a new ID. Keep only the revision watermark after
+// removal so an older tab cannot roll back the history or resurrect erased bytes.
+// Infinity is above every server revision, including for older revision-aware tabs.
+const erasedRevision = Number.POSITIVE_INFINITY;
+
+export async function saveTextBackup(id: string, copy: TextBackup, revision: number, summary?: TextSummary) {
   let changed = false;
   await transaction("readwrite", store => {
     const read = store.get(textRevisionKey(id));
-    read.onsuccess = () => {
-      if (read.result === undefined || read.result < revision) {
+    const existing = store.getKey(textCopyKey(id));
+    existing.onsuccess = () => {
+      if (read.result > revision) return;
+      // Ordinary removal permits a writeback of the latest revision only.
+      if (read.result !== revision || existing.result === undefined) {
         store.delete(`text:${id}`);
         store.put({ ...copy, revision }, textCopyKey(id));
         store.put(revision, textRevisionKey(id));
         changed = true;
       }
-    };
-    return read;
-  });
-  if (changed) notifyTextBackup(id);
-}
-export async function getBackup<K extends Kind>(kind: K, id: string): Promise<Backups[K] | undefined> {
-  if (kind === "file") return transaction("readonly", store => store.get(`file:${id}`));
-  let copy: Backups[K] | undefined;
-  await transaction("readonly", store => {
-    const current = store.get(textCopyKey(id));
-    current.onsuccess = () => {
-      if (current.result !== undefined) copy = current.result;
-      else {
-        const legacy = store.get(`text:${id}`);
-        legacy.onsuccess = () => { copy = legacy.result; };
+      if (summary) {
+        try { textHistoryWriter.remember(summary); }
+        catch { /* A full history must not abort the backup. */ }
       }
     };
-    return current;
-  });
-  return copy;
+    return read;
+  }, LOCAL_TEXTS_KEY);
+  if (changed) notifyTextBackup(id);
 }
 
-function removeTextBackup(store: IDBObjectStore, id: string) {
+// Ignore unversioned legacy writes once a revision or deletion marker exists.
+function readTextCopy(store: IDBObjectStore, id: string, found: (copy: TextBackup) => void) {
+  const revision = store.get(textRevisionKey(id));
+  revision.onsuccess = () => {
+    if (revision.result === erasedRevision) return;
+    const current = store.get(revision.result === undefined ? `text:${id}` : textCopyKey(id));
+    current.onsuccess = () => { if (current.result !== undefined) found(current.result); };
+  };
+  return revision;
+}
+
+export async function getBackup<K extends Kind>(kind: K, id: string): Promise<Backups[K] | undefined> {
+  if (kind === "file") return transaction("readonly", store => store.get(`file:${id}`));
+  let copy: TextBackup | undefined;
+  await transaction("readonly", store => readTextCopy(store, id, current => { copy = current; }));
+  return copy as Backups[K] | undefined;
+}
+
+function removeTextBackup(store: IDBObjectStore, id: string, permanent: boolean) {
   store.delete(textCopyKey(id));
-  store.delete(textRevisionKey(id));
+  if (permanent) store.put(erasedRevision, textRevisionKey(id));
   return store.delete(`text:${id}`);
 }
 
-export async function moveRestoredTextBackup(sourceId: string, restoredId: string, copy: TextBackup, revision: number, updateHistory: () => void) {
-  let moved = false;
-  await transaction("readwrite", store => {
-    // A deletion in another tab and this handoff share the same IndexedDB write queue.
-    const current = store.getKey(textCopyKey(sourceId));
-    const legacy = store.getKey(`text:${sourceId}`);
-    legacy.onsuccess = () => {
-      if (current.result === undefined && legacy.result === undefined) return;
-      store.put({ ...copy, revision }, textCopyKey(restoredId));
-      const saved = store.put(revision, textRevisionKey(restoredId));
-      saved.onsuccess = () => {
-        try { updateHistory(); }
-        catch { store.transaction.abort(); return; }
-        removeTextBackup(store, sourceId);
-        moved = true;
-      };
+export async function moveRestoredTextBackup(sourceId: string, restored: TextSummary, copy: TextBackup) {
+  const { id: restoredId, revision = 0 } = restored;
+  const result: { outcome: "missing" | "updated" | "moved" } = { outcome: "missing" };
+  await transaction("readwrite", store => readTextCopy(store, sourceId, current => {
+    // A different confirmed revision may have arrived while publishing.
+    if (current.revision !== copy.revision || current.content !== copy.content ||
+        current.title !== copy.title || current.language !== copy.language) {
+      result.outcome = "updated";
+      return;
+    }
+    store.put({ ...copy, revision }, textCopyKey(restoredId));
+    const saved = store.put(revision, textRevisionKey(restoredId));
+    saved.onsuccess = () => {
+      try { textHistoryWriter.remember(restored, sourceId); }
+      catch { store.transaction.abort(); return; }
+      removeTextBackup(store, sourceId, false);
+      result.outcome = "moved";
     };
-    return legacy;
-  });
-  if (moved) {
+  }), LOCAL_TEXTS_KEY);
+  if (result.outcome === "moved") {
     notifyTextBackup(sourceId);
     notifyTextBackup(restoredId);
   }
-  return moved;
+  return result.outcome;
 }
 
-export async function deleteBackup(kind: Kind, id: string) {
-  await transaction("readwrite", store => kind === "text" ? removeTextBackup(store, id) : store.delete(`file:${id}`));
-  if (kind === "text") notifyTextBackup(id);
+export async function deleteTextBackup(id: string, removal: "permanent" | "from-list") {
+  await transaction("readwrite", store => {
+    const deleted = removeTextBackup(store, id, removal === "permanent");
+    deleted.onsuccess = () => {
+      try { textHistoryWriter.forget(id); }
+      catch { store.transaction.abort(); }
+    };
+    return deleted;
+  }, LOCAL_TEXTS_KEY);
+  notifyTextBackup(id);
 }
 /** Undo must not replace a backup that another tab has already recreated. */
 export function restoreFileBackupIfMissing(id: string, backup: FileBackup, isCurrent?: () => boolean) {
@@ -170,13 +182,18 @@ export function takeFileBackup(id: string, removeHistory: () => void): Promise<F
   });
 }
 async function hasBackup(kind: Kind, id: string) {
-  let legacy: IDBRequest<IDBValidKey | undefined> | undefined;
-  const current = await transaction("readonly", store => {
-    if (kind === "file") return store.getKey(`file:${id}`);
-    legacy = store.getKey(`text:${id}`);
-    return store.getKey(textCopyKey(id));
+  if (kind === "file") return (await transaction("readonly", store => store.getKey(`file:${id}`))) !== undefined;
+  let found = false;
+  await transaction("readonly", store => {
+    const revision = store.get(textRevisionKey(id));
+    revision.onsuccess = () => {
+      if (revision.result === erasedRevision) return;
+      const key = store.getKey(revision.result === undefined ? `text:${id}` : textCopyKey(id));
+      key.onsuccess = () => { found = key.result !== undefined; };
+    };
+    return revision;
   });
-  return current !== undefined || legacy?.result !== undefined;
+  return found;
 }
 
 export function useBackupAvailability(kind: Kind, id?: string) {

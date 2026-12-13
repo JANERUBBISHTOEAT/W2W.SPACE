@@ -9,7 +9,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     if (ids.length > 40 || ids.some(id => !/^[a-f0-9]{40}$/.test(id))) {
       return Response.json({ error: "Invalid file identifiers" }, { status: 400 });
     }
-    return Response.json({ shares: await getFileShares(ids) }, { headers: { "Cache-Control": "no-store" } });
+    const headers = { "Cache-Control": "no-store" };
+    try { return Response.json({ shares: await getFileShares(ids) }, { headers }); }
+    catch { return Response.json({ error: "File status unavailable" }, { status: 503, headers }); }
   }
   const shareId = params.get("shareId");
   const share = shareId ? await getShare(shareId) : null;

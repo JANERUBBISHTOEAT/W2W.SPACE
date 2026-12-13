@@ -12,36 +12,62 @@ import { toast } from "sonner";
 import DeletedShare from "~/components/DeletedShare";
 import { DownloadLinks } from "~/components/TransferStatus";
 import { fileIconMap } from "~/utils/constants";
-import { beginFileReceive, copyFileToken, currentFileShare, getLocalFile, keepBackedUpFileInList, updateFileDetails, rememberShare, prepareLocalFileRemoval, removeLocalFile, useLocalFile, withFileHistoryLock, type PublicShare, type LocalFile } from "~/utils/files.local";
+import { beginFileReceive, copyFileToken, currentFileShare, getLocalFile, updateFileDetails, prepareLocalFileRemoval, removeLocalFile, useLocalFile, withFileHistoryLock, type PublicShare, type LocalFile } from "~/utils/files.local";
 import { prettyBytes } from "~/utils/functions";
 import { useRestoredShare } from "~/utils/use-restored-share";
 import { usePageNavigation } from "~/utils/use-page-navigation";
 import { deleteRetiredFileBackup, filesFromBackup, getBackup, restoreFileBackupIfMissing, takeFileBackup, useBackupAvailability } from "~/utils/share-backups";
+import { eraseTransfers } from "~/utils/transfer-cleanup.client";
+import { fileRemovalTag, recordFileRemoval, watchFileRemovals } from "~/utils/file-receive-intent";
 import { forgetReceivedFile, receiveFile, seedFile } from "~/utils/webtorrent.client";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
   return data({ fileId: params.fileId || "" });
 };
 
-async function removeBrowserCopy(entry: LocalFile) {
-  if (!entry.shareId) {
-    removeLocalFile(entry.id);
+async function removeBrowserCopy(entry?: LocalFile, permanentId?: string) {
+  const shareId = permanentId ?? entry?.shareId;
+  if (!shareId) {
+    if (entry) await removeLocalFile(entry.id);
     return;
   }
-  const shareId = entry.shareId;
-  const remove = await prepareLocalFileRemoval(entry);
-  return withFileHistoryLock(async () => {
-    if (getLocalFile(shareId)?.id !== entry.id) throw new Error("The browser record changed.");
+  const tag = entry ? undefined : await fileRemovalTag(shareId);
+  const remove = entry ? await prepareLocalFileRemoval(entry) : () => recordFileRemoval(shareId, tag);
+  const sameRecord = () => getLocalFile(shareId)?.id === entry?.id;
+  return withFileHistoryLock(async ({ keepBackedUpFileInList }) => {
+    if (!sameRecord()) throw new Error("The browser record changed.");
     await forgetReceivedFile(shareId);
+    if (permanentId) {
+      const copy = await getBackup("file", shareId);
+      const names = new Set<string>();
+      if (copy?.name) names.add(copy.name);
+      if (entry?.share?.filename) names.add(entry.share.filename);
+      if (entry?.share?.magnet) {
+        const name = new URLSearchParams(entry.share.magnet.split("?")[1]).get("dn");
+        if (name) names.add(name);
+      }
+      await eraseTransfers(shareId, names);
+    }
     let removed = false;
     try {
-      return await takeFileBackup(shareId, () => {
-        if (getLocalFile(shareId)?.id !== entry.id) throw new Error("The browser record changed.");
+      const copy = await takeFileBackup(shareId, () => {
+        if (!sameRecord()) throw new Error("The browser record changed.");
         remove();
         removed = true;
       });
+      if (!permanentId) {
+        // Capture the removal generation before releasing the history lock.
+        // An old Undo must never restore bytes erased by a later deletion.
+        const pending = { copy };
+        const removal = watchFileRemovals(shareId, () => { pending.copy = undefined; });
+        await removal.identify(shareId);
+        return {
+          pending, allows: () => removal.allows(shareId),
+          close() { pending.copy = undefined; removal.close(); },
+        };
+      }
     } catch (error) {
-      if (removed) keepBackedUpFileInList(entry);
+      if (removed && entry) keepBackedUpFileInList(entry);
       throw error;
     }
   });
@@ -68,30 +94,40 @@ export default function File() {
   const { file: personalFile, publicShare, verifiedShare, loading, error, expired, refresh } = useLocalFile(fileId);
   const removeFromList = async (entry: LocalFile, isCurrentPage: () => boolean) => {
     try {
-      const copy = await removeBrowserCopy(entry);
+      const undo = await removeBrowserCopy(entry);
       if (isCurrentPage()) navigate("/");
       toast.success("Removed from your list.", {
+        onDismiss: undo?.close, onAutoClose: undo?.close,
         action: { label: "Undo", onClick: async () => {
           const isOnList = capturePage("/");
           try {
-            if (entry.shareId && copy) await restoreFileBackupIfMissing(entry.shareId, copy);
-            const restored = keepBackedUpFileInList(entry);
-            if (isOnList()) navigate(`/files/${restored.shareId || restored.id}`);
+            const restored = await withFileHistoryLock(async ({ keepBackedUpFileInList }) => {
+              if (undo && !undo.allows()) return;
+              if (entry.shareId && undo?.pending.copy) {
+                await restoreFileBackupIfMissing(entry.shareId, undo.pending.copy, undo.allows);
+              }
+              if (undo && !undo.allows()) return;
+              return keepBackedUpFileInList(entry);
+            });
+            if (!restored) toast.info("This file was removed again. The earlier removal can no longer be undone.");
+            else if (isOnList()) navigate(`/files/${restored.shareId || restored.id}`);
           } catch { toast.error("Could not restore the browser record."); }
+          finally { undo?.close(); }
         } },
       });
     } catch { toast.error("Could not remove this browser’s copy."); }
   };
   const showExpired = !publicShare && (expired || personalFile?.status === "expired");
-  const backupId = showExpired ? personalFile?.shareId : undefined;
+  const routeHash = /^[a-f0-9]{40}$/i.test(fileId) ? fileId.toLowerCase() : undefined;
+  const backupId = showExpired ? personalFile?.shareId ?? routeHash : undefined;
   const availability = useBackupAvailability("file", backupId);
-  if (showExpired && personalFile) return <DeletedShare
+  if (showExpired && (personalFile || availability === "available")) return <DeletedShare
     key={fileId}
-    itemName={personalFile.displayName}
+    itemName={personalFile?.displayName}
     availability={availability}
     onRemove={async () => {
       const isCurrentPage = capturePage();
-      await removeBrowserCopy(personalFile);
+      await removeBrowserCopy(personalFile, backupId);
       if (isCurrentPage()) navigate("/");
       toast.success("Removed from your list and this browser.");
     }}
@@ -112,16 +148,16 @@ export default function File() {
       if (!response.ok) throw new Error("Could not renew this share. Your copy was kept.");
       const { share }: { share: PublicShare } = await response.json();
       if (!share?.id) throw new Error("Could not renew this share. Your copy was kept.");
-      const stillOriginal = () => getLocalFile(backupId)?.id === personalFile.id &&
-        getLocalFile(personalFile.id)?.shareId === backupId;
-      const outcome = await withFileHistoryLock(async () => {
-        if (!stillOriginal()) return "changed";
+      const stillOriginal = () => getLocalFile(backupId)?.id === personalFile?.id &&
+        (!personalFile || getLocalFile(personalFile.id)?.shareId === backupId);
+      const outcome = await withFileHistoryLock(async ({ rememberShare }) => {
+        if (!stillOriginal() || (!personalFile && !await getBackup("file", backupId))) return "changed";
         if (share.id !== backupId) {
           await restoreFileBackupIfMissing(share.id, { ...copy, torrentFile: torrent.torrentFile }, stillOriginal);
           if (!stillOriginal()) return "changed";
         }
         try {
-          rememberShare(share, "seed", personalFile.id, {}, backupId);
+          rememberShare(share, "seed", personalFile?.id, {}, backupId);
         } catch {
           return "storage-full";
         }
@@ -140,7 +176,7 @@ export default function File() {
       if (showRestored(`/files/${share.id}`, message, outcome === "storage-full" ? "warning" : "success")) refresh();
     } : undefined}
   />;
-  if (!personalFile && expired) return <DeletedShare />;
+  if (!personalFile && expired) return <DeletedShare availability={availability} />;
   if (!personalFile && !publicShare) return <p>{loading ? "Loading…" : error || "This file is not in this browser."}</p>;
   const file = { ...(publicShare ?? personalFile?.share), notes: personalFile?.notes, filename: personalFile?.displayName || publicShare?.filename };
   const shareId = personalFile?.shareId ?? publicShare?.id;

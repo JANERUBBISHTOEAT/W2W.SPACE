@@ -1,8 +1,10 @@
 import { toast } from "sonner";
 import { verifySeed } from "./verify-seed.client";
+import { seedStore } from "./seed-store.client";
+import { ownTransfer, watchSeedRemoval } from "./transfer-cleanup.client";
 import { prettyBytes } from "./functions";
 import { createTransferState } from "./transfer-state";
-import { normalizeInfoHash } from "./infohash";
+import { normalizeMagnet } from "./infohash";
 import { beginFileReceive, getLocalFile } from "./files.local";
 import { getBackup, saveBackup, type FileBackup } from "./share-backups";
 
@@ -40,8 +42,8 @@ export interface BrowserTorrent {
 export interface BrowserTorrentClient {
   readonly torrents: BrowserTorrent[];
   get(magnet: string): Promise<BrowserTorrent | null>;
-  add(input: string | Uint8Array, options?: { deselect: boolean; announce?: string[] }, ready?: (torrent: BrowserTorrent) => void): BrowserTorrent;
-  seed(file: File | File[], options: { name?: string; announce?: string[] }, callback: (torrent: BrowserTorrent) => void): BrowserTorrent;
+  add(input: string | Uint8Array, options?: { deselect?: boolean; announce?: string[]; store?: ReturnType<typeof seedStore>; skipVerify?: boolean }, ready?: (torrent: BrowserTorrent) => void): BrowserTorrent;
+  seed(file: File | File[], options: { name?: string; announce?: string[]; store?: ReturnType<typeof seedStore> }, callback: (torrent: BrowserTorrent) => void): BrowserTorrent;
   on(event: "error", listener: (error: Error | string) => void): this;
 }
 
@@ -57,6 +59,9 @@ interface ReceiveSession {
   recordId?: string;
   completed: boolean;
   torrent?: Promise<BrowserTorrent>;
+  active?: BrowserTorrent;
+  trackers: Set<string>;
+  progressHidden?: boolean;
   saving?: Promise<void>;
   copying?: Promise<void>;
   writingBackup?: Promise<unknown>;
@@ -84,7 +89,7 @@ function receiveSession(shareId: string): ReceiveSession {
     const intent: ReturnType<typeof beginFileReceive> = beginFileReceive(shareId, () => {
       if (receiving.get(shareId)?.intent === intent) void forgetReceivedFile(shareId);
     });
-    session = { intent, cancelled: false, completed: false, unsubscribe: new Set(), saved: new Set(), blobs: new Map() };
+    session = { intent, cancelled: false, completed: false, trackers: new Set(), unsubscribe: new Set(), saved: new Set(), blobs: new Map() };
     receiving.set(shareId, session);
   }
   session.recordId ??= recordId;
@@ -138,10 +143,11 @@ export function loadTorrentClient(): Promise<BrowserTorrentClient> {
   return clientPromise;
 }
 
-function track(torrent: BrowserTorrent) {
+function track(torrent: BrowserTorrent, hash = torrent.infoHash) {
   transfers.track(torrent);
   if (observed.has(torrent)) return;
   observed.add(torrent);
+  ownTransfer(torrent, hash, () => forgetReceivedFile(hash));
   torrent.on("error", () => {
     toast.dismiss(toastIds.get(torrent) || `download-${torrent.infoHash}`);
     toast.error("The transfer failed. Check that the sender is still online.");
@@ -151,9 +157,14 @@ function track(torrent: BrowserTorrent) {
 export async function seedFile(
   file: File | File[],
   name?: string,
-  options: { expectedInfoHash?: string; torrentFile?: Uint8Array; announce?: string[]; signal?: AbortSignal } = {},
+  options: { expectedInfoHash?: string; torrentFile?: Uint8Array; announce?: string[]; signal?: AbortSignal; onCreated?: (torrent: BrowserTorrent) => void } = {},
 ): Promise<BrowserTorrent> {
-  const { expectedInfoHash, announce, signal } = options;
+  const { expectedInfoHash, announce } = options;
+  const size = (Array.isArray(file) ? file : [file]).reduce((bytes, item) => bytes + (item.size || 0), 0);
+  const limit = Math.min(2_147_483_647, 120_000 + Math.ceil(size / (512 * 1024)) * 1000);
+  const deadline = typeof AbortSignal !== "undefined" ? AbortSignal.timeout(limit) : undefined;
+  const signal = deadline && options.signal ? AbortSignal.any([deadline, options.signal]) : deadline ?? options.signal;
+  const removal = watchSeedRemoval();
   const finishPreparing = transfers.prepare();
   try {
     let torrentFile = options.torrentFile;
@@ -183,27 +194,36 @@ export async function seedFile(
         reject(error);
       };
       const cancel = () => {
-        fail(signal?.reason);
+        fail(deadline?.aborted ? new Error("Preparing this file timed out. Check browser storage and try again.") : signal?.reason);
         if (preparing && !preparing.destroyed) preparing.destroy();
       };
       signal?.addEventListener("abort", cancel, { once: true });
-      const complete = (torrent: BrowserTorrent) => {
+      const complete = async (torrent: BrowserTorrent) => {
         if (settled) return;
         if (!torrent.done) {
           fail(new Error("This file is already downloading. It will seed when complete."));
           return;
         }
+        const allowed = await removal.allows(torrent.infoHash);
+        if (settled) return;
+        if (!allowed || torrent.destroyed) {
+          fail(new Error("This file was removed while preparing it."));
+          if (preparing === torrent && !torrent.destroyed) torrent.destroy();
+          return;
+        }
         settled = true;
         signal?.removeEventListener("abort", cancel);
+        if (preparing === torrent) options.onCreated?.(torrent);
         track(torrent);
         resolve(torrent);
       };
       try {
-        if (existing) return complete(existing);
+        if (existing) { void complete(existing); return; }
+        const store = seedStore(file);
         if (torrentFile) {
           // The worker authenticated every local piece before adding this
           // torrent. Load the checked streams under their original metainfo.
-          preparing = client.add(torrentFile, { deselect: true, announce }, (torrent) => {
+          preparing = client.add(torrentFile, { deselect: true, announce, store, skipVerify: true }, (torrent) => {
             if (settled) return;
             if (torrent !== preparing || torrent.done) return complete(torrent);
             const onLoadError = (error: unknown) => {
@@ -217,7 +237,7 @@ export async function seedFile(
             }).catch(onLoadError);
           });
         } else {
-          preparing = client.seed(file, { name, announce }, complete);
+          preparing = client.seed(file, { name, announce, store }, complete);
         }
         preparing.on("error", fail);
       } catch (error) {
@@ -225,6 +245,7 @@ export async function seedFile(
       }
     });
   } finally {
+    removal.close();
     finishPreparing();
   }
 }
@@ -320,39 +341,83 @@ async function saveCompletedFiles(torrent: BrowserTorrent, session: ReceiveSessi
   return session.saving;
 }
 
-function torrentIdentity(magnet: string) {
-  const hash = new URLSearchParams(magnet.slice(magnet.indexOf("?") + 1)).getAll("xt")
-    .find((value) => /^urn:btih:/i.test(value))?.slice(9);
-  if (!hash) return magnet;
-  return normalizeInfoHash(hash);
+function restartDiscovery(session: ReceiveSession) {
+  const previous = session.active;
+  if (!previous || previous.done || session.cancelled) return;
+  session.torrent = undefined;
+  session.active = undefined;
+  for (const unsubscribe of session.unsubscribe) unsubscribe();
+  session.unsubscribe.clear();
+  // WebTorrent retains any verified pieces. Only the stalled discovery and
+  // transport are replaced, and the new magnet includes every supplied tracker.
+  if (!previous.destroyed) previous.destroy();
 }
 
 // Serialize duplicate receive requests until WebTorrent has parsed the infoHash.
 // Different tracker/display-name parameters still identify the same torrent.
 export function receiveFile(magnet: string, onReady?: (torrent: BrowserTorrent, isCurrent: () => boolean, backup: () => void) => void): Promise<BrowserTorrent> {
-  const identity = torrentIdentity(magnet);
+  const { id: identity, magnet: canonical, params } = normalizeMagnet(magnet);
   const session = receiveSession(identity);
+  const previousCount = session.trackers.size;
+  const supplied = params.getAll("tr").filter(Boolean);
+  for (const tracker of supplied) session.trackers.add(tracker);
+  if (session.active && !session.active.numPeers && session.trackers.size > previousCount) restartDiscovery(session);
   if (!session.torrent) {
     const finishPreparing = transfers.prepare();
     session.torrent = Promise.all([loadTorrentClient(), session.intent.identify(identity)]).then(async ([client]) => {
-      const existing = await client.get(magnet);
+      const existing = await client.get(canonical);
       if (session.cancelled || !session.intent.allows(identity)) throw new Error("This receive was cancelled when the file was removed.");
-      const torrent = existing ?? client.add(magnet);
+      const additional = [...session.trackers].filter(tracker => !supplied.includes(tracker));
+      const joined = canonical + additional.map(tracker => "&tr=" + encodeURIComponent(tracker)).join("");
+      const torrent = existing ?? client.add(joined);
+      session.active = torrent;
       toastIds.set(torrent, `download-${identity}`);
-      track(torrent);
+      track(torrent, identity);
       if (!session.cancelled && !session.completed) {
         const toastId = `download-${identity}`;
         const done = () => { void saveCompletedFiles(torrent, session); };
         if (torrent.done) done();
         else {
-          toast.loading("Downloading 0%", { id: toastId });
-          subscribeReceive(session, torrent, "done", done);
+          const progressOptions = {
+            id: toastId, testId: toastId, onDismiss: () => { session.progressHidden = true; },
+          };
+          if (!session.progressHidden) toast.loading("Downloading 0%", progressOptions);
           let lastUpdate = 0;
+          let lastProgress = Date.now();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const clearStall = () => { clearTimeout(timer); timer = undefined; };
+          const checkStall = () => {
+            if (session.cancelled || session.active !== torrent || torrent.done || torrent.destroyed || session.progressHidden) return;
+            const remaining = 20_000 - (Date.now() - lastProgress);
+            if (remaining > 0) {
+              timer = setTimeout(checkStall, remaining);
+              return;
+            }
+            timer = undefined;
+            toast.warning("Still waiting for peers. Keep the sender online or paste a complete magnet link.", {
+              ...progressOptions, duration: Infinity, action: {
+                label: "Retry",
+                onClick: () => {
+                  if (session.cancelled || session.active !== torrent || torrent.done || !session.intent.allows(identity)) return;
+                  restartDiscovery(session);
+                  void receiveFile(canonical, onReady).catch(() => toast.error("Could not reconnect. Please try again."));
+                },
+              },
+            });
+          };
+          checkStall();
+          session.unsubscribe.add(clearStall);
+          subscribeReceive(session, torrent, "close", clearStall);
+          subscribeReceive(session, torrent, "error", clearStall);
+          subscribeReceive(session, torrent, "done", () => { clearStall(); done(); });
           subscribeReceive(session, torrent, "download", () => {
-            if (session.cancelled || torrent.done || Date.now() - lastUpdate < 500) return;
-            lastUpdate = Date.now();
+            if (session.cancelled || torrent.done || session.progressHidden) return;
+            lastProgress = Date.now();
+            if (!timer) checkStall();
+            if (lastProgress - lastUpdate < 500) return;
+            lastUpdate = lastProgress;
             toast.loading(`Downloading ${(torrent.progress * 100).toFixed(1)}%`, {
-              id: toastId,
+              ...progressOptions, action: undefined,
               description: `${prettyBytes(torrent.downloadSpeed)}/s · ${torrent.numPeers} peers`,
             });
           });
@@ -362,7 +427,7 @@ export function receiveFile(magnet: string, onReady?: (torrent: BrowserTorrent, 
     }).finally(finishPreparing);
     const operation = session.torrent;
     const release = () => {
-      if (session.torrent === operation) session.torrent = undefined;
+      if (session.torrent === operation) { session.torrent = undefined; session.active = undefined; }
     };
     void session.torrent.then((torrent) => {
       subscribeReceive(session, torrent, "close", release);

@@ -46,14 +46,19 @@ export default function App() {
   const files = useLocalFiles();
   const texts = useLocalTexts();
   const shareIds = [...new Set(files.flatMap((file) => file.shareId ? [file.shareId] : []))].sort().join(",");
-  const checkedFiles = useRef(new Set<string>());
+  const checkedFiles = useRef(new Map<string, number>());
   useEffect(() => {
     const ids = shareIds.split(",").filter(id => /^[a-f0-9]{40}$/.test(id));
     const present = new Set(ids);
-    for (const id of checkedFiles.current) if (!present.has(id)) checkedFiles.current.delete(id);
+    for (const id of checkedFiles.current.keys()) if (!present.has(id)) checkedFiles.current.delete(id);
     const controller = new AbortController();
+    let generation = 0;
     async function refresh() {
-      const pending = ids.filter(id => !checkedFiles.current.has(id));
+      if (controller.signal.aborted || !navigator.onLine) return;
+      const now = Date.now();
+      const pending = ids.filter(id => now - (checkedFiles.current.get(id) ?? 0) >= 30_000);
+      if (!pending.length) return;
+      const request = ++generation;
       const results = new Map<string, PublicShare | null>();
       const atRequest = new Map(listLocalFiles().map(file => [file.shareId ?? file.id, file]));
       for (let start = 0; start < pending.length; start += 40) {
@@ -67,19 +72,23 @@ export default function App() {
             if (share === null || share?.id === batch[i]) results.set(batch[i], share);
           });
         } catch { /* Network failures leave cached availability intact. */ }
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || request !== generation) return;
       }
-      if (!controller.signal.aborted && results.size) {
-        try { refreshLocalFileShares(results, atRequest); }
+      if (!controller.signal.aborted && request === generation && results.size) {
+        try { await refreshLocalFileShares(results, atRequest); }
         catch { return; }
-        for (const id of results.keys()) checkedFiles.current.add(id);
+        if (controller.signal.aborted || request !== generation) return;
+        for (const id of results.keys()) checkedFiles.current.set(id, Date.now());
       }
     }
     void refresh();
-    window.addEventListener("online", refresh);
+    const retryOnline = () => { checkedFiles.current.clear(); void refresh(); };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", retryOnline);
     return () => {
       controller.abort();
-      window.removeEventListener("online", refresh);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", retryOnline);
     };
   }, [shareIds]);
   const textIds = texts.map(({ id }) => id).sort().join(",");
@@ -105,7 +114,7 @@ export default function App() {
           const result: { missing?: unknown } = await response.json();
           if (controller.signal.aborted || !Array.isArray(result.missing)) continue;
           const missing = result.missing.filter((id): id is string => typeof id === "string" && batch.includes(id));
-          setTextAvailability(batch, missing);
+          await setTextAvailability(batch, missing);
         } catch { /* Network and storage errors never mark a share expired. */ }
       }
     }
@@ -132,14 +141,13 @@ export default function App() {
   const localFile = fileId ? files.find(entry => entry.id === fileId || entry.shareId === fileId) : undefined;
   const title = (textTitle ?? localFile?.displayName?.trim()) || "W2W";
   const navigation = useNavigation();
-  const searching =
-    navigation.location &&
-    new URLSearchParams(navigation.location.search).has("q");
+  const searching = typeof navigation.location?.state?.sidebarSearch === "string";
 
   return (
     <html lang="en">
       <head>
         <meta charSet="utf-8" />
+        <meta name="referrer" content="no-referrer" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <title>{title}</title>
         <Meta />

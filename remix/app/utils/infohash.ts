@@ -19,3 +19,22 @@ export function normalizeInfoHash(value: string): string {
   throw new Error("A valid BitTorrent infoHash is required");
 }
 
+// URLSearchParams encodes the colons in xt, while WebTorrent expects the
+// literal urn:btih: prefix. Preserve all other parameters and their ordering.
+export function normalizeMagnet(value: string) {
+  if (!value.startsWith("magnet:?")) throw new Error("A valid magnet link is required");
+  const query = value.slice("magnet:?".length).split("#")[0];
+  const params = new URLSearchParams(query);
+  const hashes = params.getAll("xt").filter(topic => /^urn:btih:/i.test(topic))
+    .map(topic => normalizeInfoHash(topic.slice(9)));
+  if (!hashes.length || hashes.some(hash => hash !== hashes[0])) {
+    throw new Error("One unambiguous BitTorrent infoHash is required");
+  }
+  const id = hashes[0];
+  const fields = query.split("&").map(field => {
+    const topic = new URLSearchParams(field).get("xt");
+    return topic && /^urn:btih:/i.test(topic) ? `xt=urn:btih:${id}` : field;
+  });
+  return { id, magnet: "magnet:?" + fields.join("&"), params };
+}
+

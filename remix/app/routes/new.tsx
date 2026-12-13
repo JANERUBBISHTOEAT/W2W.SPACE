@@ -5,6 +5,7 @@ import {
   Form,
   useNavigate,
 } from "react-router";
+import { usePageNavigation } from "~/utils/use-page-navigation";
 import { createLocalFile } from "~/utils/files.local";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -23,6 +24,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
 export default function New() {
   const navigate = useNavigate();
+  const capturePage = usePageNavigation();
 
   return (
     <div
@@ -34,10 +36,13 @@ export default function New() {
         padding: "2rem",
       }}
     >
-      <Form method="post" style={{ flex: 1, display: "contents" }} onSubmit={(event) => {
+      <Form method="post" style={{ flex: 1, display: "contents" }} onSubmit={async (event) => {
         event.preventDefault();
-        const file = createLocalFile();
-        navigate(`/files/${file.id}/edit`);
+        const isCurrentPage = capturePage();
+        try {
+          const file = await createLocalFile();
+          if (isCurrentPage()) navigate(`/files/${file.id}/edit`);
+        } catch { /* The history store displays a storage error. */ }
       }}>
         <input type="hidden" name="type" value="file" />
         <button
