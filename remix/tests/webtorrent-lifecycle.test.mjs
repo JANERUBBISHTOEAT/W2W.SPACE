@@ -208,28 +208,70 @@ function fireTimer(timers, delay) {
   entry[1].callback();
 }
 
-test("one short download notice leaves live progress at the bottom", async () => {
+test("the original loading toast waits for metadata and updates a single real percentage", async () => {
   const { api, context, timers, toastCalls } = fixture();
   context.now = 100_000;
   vm.runInContext("Date.now = () => globalThis.now", context);
   const torrent = await api.receiveFile(magnet);
-  const intro = toastCalls.find(call => call.kind === "loading");
-  assert.match(intro.args[0], /bottom/);
-  assert.equal(intro.args[1].testId, intro.args[1].id);
-  for (let i = 1; i <= 6; i++) {
-    context.now += 1000;
-    torrent.progress = i / 10;
+  const updates = () => toastCalls.filter(call => call.kind === "loading");
+  const first = updates()[0];
+  assert.equal(first.args[0], "Downloading");
+  assert.equal(first.args[1].testId, first.args[1].id);
+  torrent.emit("download", 64);
+  assert.equal(updates().length, 1, "metadata traffic cannot supply a file percentage");
+  torrent.ready = true;
+  torrent.emit("ready");
+  assert.equal(updates().at(-1).args[0], "Downloading 0%");
+  for (const [progress, title] of [[0.42, "Downloading 42%"], [0.731, "Downloading 73.1%"], [0.99999, "Downloading 99.9%"]]) {
+    context.now += 2000;
+    torrent.progress = progress;
     torrent.emit("download", 100);
-    if (i === 4) fireTimer(timers, 4000);
-    assert.equal(api.getTransferSnapshot().progress, i / 10);
+    assert.equal(updates().at(-1).args[0], title);
+    assert.equal(updates().at(-1).args[1].id, first.args[1].id);
   }
   await api.receiveFile(magnet);
-  assert.equal(toastCalls.filter(call => call.kind === "loading").length, 1);
-  assert.deepEqual(toastCalls.filter(call => call.kind === "dismiss").map(call => call.args[0]), [intro.args[1].id]);
+  assert.equal(updates().length, 5);
+  assert.ok(!toastCalls.some(call => call.kind === "dismiss"));
+  assert.ok(![...timers.values()].some(timer => timer.delay === 4000));
   assert.equal(api.getTransferSnapshot().downloading, 1);
 });
 
-test("dismissing the start notice keeps the stall warning and retry available without replaying it", async () => {
+test("the loading title uses resumed progress and never invents a percentage", async () => {
+  for (const [length, progress, expected] of [
+    [150, 0.24, "Downloading 24%"], [0, 0, "Downloading"], [NaN, 0, "Downloading"],
+    [100, NaN, "Downloading"], [100, Infinity, "Downloading"], [100, -0.3, "Downloading"], [100, 2, "Downloading"],
+  ]) {
+    const { api, client, toastCalls } = fixture();
+    Object.assign(client.nextTorrent, { ready: true, length, progress });
+    await api.receiveFile(magnet);
+    assert.equal(toastCalls.find(call => call.kind === "loading").args[0], expected);
+  }
+});
+
+test("replacing the spinner with a stall warning still allows progress after Retry", async () => {
+  const { api, context, client, timers, toastCalls } = fixture();
+  context.now = 100_000;
+  vm.runInContext("Date.now = () => globalThis.now", context);
+  await api.receiveFile(magnet);
+  const loading = () => toastCalls.filter(call => call.kind === "loading");
+  const first = loading()[0].args[1];
+  context.now += 20_000;
+  fireTimer(timers, 20_000);
+  const warning = toastCalls.find(call => call.kind === "warning");
+  first.onDismiss({ id: first.id, delete: true });
+  client.nextTorrent = new FakeTorrent();
+  warning.args[1].action.onClick();
+  await setImmediate();
+  assert.equal(loading().length, 2);
+  const retry = client.nextTorrent;
+  retry.ready = true;
+  retry.progress = 0.42;
+  retry.emit("ready");
+  assert.equal(loading().at(-1).args[0], "Downloading 42%");
+  retry.destroy();
+});
+
+test("dismissing the loading toast keeps stall recovery available without replaying it", async () => {
   const { api, context, client, timers, toastCalls } = fixture();
   context.now = 100_000;
   vm.runInContext("Date.now = () => globalThis.now", context);
@@ -274,11 +316,10 @@ test("quick completion, cancellation, error and close retire only the affected d
     const dismissed = () => toastCalls.filter(call => call.kind === "dismiss").map(call => call.args[0]);
     assert.ok(dismissed().includes(ids[0]), end);
     assert.ok(!dismissed().includes(ids[1]), end);
-    assert.equal(timers.size, 2, end);
-    fireTimer(timers, 4000);
-    assert.ok(dismissed().includes(ids[1]));
+    assert.equal(timers.size, 1, end);
     assert.equal(second.destroyed, false);
     second.destroy();
+    assert.ok(dismissed().includes(ids[1]));
     assert.equal(timers.size, 0, end);
   }
 });

@@ -1,5 +1,3 @@
-export const NOTIFICATION_DURATION_MS = 4_000;
-
 export const fileIconMap: Record<string, string> = {
   // doc
   "application/pdf": "fas fa-file-pdf",

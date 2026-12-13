@@ -445,7 +445,7 @@ for (const fullHistory of [false, true]) test(`an expired sent file can be resto
   }
 });
 
-test("the brief download notice clears on its own or by keyboard and leaves bottom progress visible", async ({ browser, application }) => {
+test("the original download spinner stays until dismissed and leaves bottom progress visible", async ({ browser, application }) => {
   const tracker = await startTracker();
   const receiver = await localPeerContext(browser, application, tracker, { paused: true });
   try {
@@ -465,6 +465,8 @@ test("the brief download notice clears on its own or by keyboard and leaves bott
       await page.getByRole("button", { name: "Receive", exact: true }).click();
       await expect(notice).toHaveCSS("opacity", "1");
       await expect(notice).toHaveAttribute("data-y-position", "top");
+      await expect(notice).toHaveAttribute("data-type", "loading");
+      await expect(notice.locator("[data-title]")).toHaveText("Downloading");
       await expect(notice.locator("[data-close-button]")).toHaveCount(0);
       await expect(status).toContainText("Downloading");
       if (key) {
@@ -476,7 +478,11 @@ test("the brief download notice clears on its own or by keyboard and leaves bott
         await home.click({ trial: true });
         const bounds = await home.boundingBox();
         expect((await notice.boundingBox()).y).toBeGreaterThanOrEqual(bounds.y + bounds.height);
-        await expect(notice).toHaveCount(0, { timeout: 6000 });
+        // Metadata is unavailable while signaling is paused. No made-up 0% or timed hint.
+        await page.waitForTimeout(4500);
+        await expect(notice.locator("[data-title]")).toHaveText("Downloading");
+        await notice.locator("[data-title]").click();
+        await expect(notice).toHaveCount(0);
       }
       await expect(status).toContainText("Downloading");
     }
