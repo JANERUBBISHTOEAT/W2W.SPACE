@@ -2,7 +2,7 @@ import { toast } from "sonner";
 import { verifySeed } from "./verify-seed.client";
 import { seedStore } from "./seed-store.client";
 import { ownTransfer, watchSeedRemoval } from "./transfer-cleanup.client";
-import { prettyBytes } from "./functions";
+import { NOTIFICATION_DURATION_MS } from "./constants";
 import { createTransferState } from "./transfer-state";
 import { normalizeMagnet } from "./infohash";
 import { beginFileReceive, getLocalFile } from "./files.local";
@@ -61,7 +61,7 @@ interface ReceiveSession {
   torrent?: Promise<BrowserTorrent>;
   active?: BrowserTorrent;
   trackers: Set<string>;
-  progressHidden?: boolean;
+  dismissStart?: () => void;
   saving?: Promise<void>;
   copying?: Promise<void>;
   writingBackup?: Promise<unknown>;
@@ -112,7 +112,7 @@ export async function forgetReceivedFile(shareId: string) {
     session.unsubscribe.clear();
     session.blobs.clear();
     session.saved.clear();
-    toast.dismiss(`download-${shareId}`);
+    session.dismissStart?.();
   }
   transfers.removeFiles(shareId);
   // A write already handed to IndexedDB must finish before the caller deletes
@@ -120,7 +120,6 @@ export async function forgetReceivedFile(shareId: string) {
   await session?.writingBackup?.catch(() => {});
 }
 const observed = new WeakSet<BrowserTorrent>();
-const toastIds = new WeakMap<BrowserTorrent, string>();
 
 // Keep the client alive across navigation: saving, searching and opening another
 // page do not stop sharing. Only closing/reloading the tab interrupts transfers.
@@ -149,7 +148,6 @@ function track(torrent: BrowserTorrent, hash = torrent.infoHash) {
   observed.add(torrent);
   ownTransfer(torrent, hash, () => forgetReceivedFile(hash));
   torrent.on("error", () => {
-    toast.dismiss(toastIds.get(torrent) || `download-${torrent.infoHash}`);
     toast.error("The transfer failed. Check that the sender is still online.");
   });
 }
@@ -310,7 +308,7 @@ async function saveCompletedFiles(torrent: BrowserTorrent, session: ReceiveSessi
   if (session.completed) return rememberTorrentBackup(torrent, session);
   if (session.saving) return session.saving;
   session.saving = (async () => {
-    toast.dismiss(toastIds.get(torrent) || `download-${torrent.infoHash}`);
+    session.dismissStart?.();
     let failed = false;
     for (const file of torrent.files) {
       if (session.saved.has(file)) continue;
@@ -339,6 +337,22 @@ async function saveCompletedFiles(torrent: BrowserTorrent, session: ReceiveSessi
     }
   })().finally(() => { session.saving = undefined; });
   return session.saving;
+}
+
+// Sonner keeps loading toasts open regardless of duration. Time the white
+// spinner once per receive, independently of progress updates and peer retries.
+function showDownloadStart(identity: string) {
+  const id = `download-start-${identity}`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => { clearTimeout(timer); timer = undefined; };
+  const dismiss = () => {
+    if (timer === undefined) return;
+    clear();
+    toast.dismiss(id);
+  };
+  toast.loading("Downloading… See progress at the bottom.", { id, testId: id, onDismiss: clear });
+  timer = setTimeout(dismiss, NOTIFICATION_DURATION_MS);
+  return dismiss;
 }
 
 function restartDiscovery(session: ReceiveSession) {
@@ -371,23 +385,21 @@ export function receiveFile(magnet: string, onReady?: (torrent: BrowserTorrent, 
       const joined = canonical + additional.map(tracker => "&tr=" + encodeURIComponent(tracker)).join("");
       const torrent = existing ?? client.add(joined);
       session.active = torrent;
-      toastIds.set(torrent, `download-${identity}`);
       track(torrent, identity);
       if (!session.cancelled && !session.completed) {
-        const toastId = `download-${identity}`;
         const done = () => { void saveCompletedFiles(torrent, session); };
         if (torrent.done) done();
         else {
-          const progressOptions = {
-            id: toastId, testId: toastId, onDismiss: () => { session.progressHidden = true; },
-          };
-          if (!session.progressHidden) toast.loading("Downloading 0%", progressOptions);
-          let lastUpdate = 0;
+          session.dismissStart ??= showDownloadStart(identity);
+          const stallId = `download-stalled-${identity}`;
           let lastProgress = Date.now();
           let timer: ReturnType<typeof setTimeout> | undefined;
-          const clearStall = () => { clearTimeout(timer); timer = undefined; };
+          const clearStall = () => {
+            if (timer === undefined) toast.dismiss(stallId);
+            else clearTimeout(timer);
+          };
           const checkStall = () => {
-            if (session.cancelled || session.active !== torrent || torrent.done || torrent.destroyed || session.progressHidden) return;
+            if (session.cancelled || session.active !== torrent || torrent.done || torrent.destroyed) return;
             const remaining = 20_000 - (Date.now() - lastProgress);
             if (remaining > 0) {
               timer = setTimeout(checkStall, remaining);
@@ -395,7 +407,7 @@ export function receiveFile(magnet: string, onReady?: (torrent: BrowserTorrent, 
             }
             timer = undefined;
             toast.warning("Still waiting for peers. Keep the sender online or paste a complete magnet link.", {
-              ...progressOptions, duration: Infinity, action: {
+              id: stallId, duration: Infinity, action: {
                 label: "Retry",
                 onClick: () => {
                   if (session.cancelled || session.active !== torrent || torrent.done || !session.intent.allows(identity)) return;
@@ -411,15 +423,12 @@ export function receiveFile(magnet: string, onReady?: (torrent: BrowserTorrent, 
           subscribeReceive(session, torrent, "error", clearStall);
           subscribeReceive(session, torrent, "done", () => { clearStall(); done(); });
           subscribeReceive(session, torrent, "download", () => {
-            if (session.cancelled || torrent.done || session.progressHidden) return;
+            if (session.cancelled || session.active !== torrent || torrent.done || torrent.destroyed) return;
             lastProgress = Date.now();
-            if (!timer) checkStall();
-            if (lastProgress - lastUpdate < 500) return;
-            lastUpdate = lastProgress;
-            toast.loading(`Downloading ${(torrent.progress * 100).toFixed(1)}%`, {
-              ...progressOptions, action: undefined,
-              description: `${prettyBytes(torrent.downloadSpeed)}/s · ${torrent.numPeers} peers`,
-            });
+            if (timer === undefined) {
+              toast.dismiss(stallId);
+              checkStall();
+            }
           });
         }
       }
@@ -427,7 +436,11 @@ export function receiveFile(magnet: string, onReady?: (torrent: BrowserTorrent, 
     }).finally(finishPreparing);
     const operation = session.torrent;
     const release = () => {
-      if (session.torrent === operation) { session.torrent = undefined; session.active = undefined; }
+      if (session.torrent !== operation) return;
+      session.dismissStart?.();
+      session.dismissStart = undefined;
+      session.torrent = undefined;
+      session.active = undefined;
     };
     void session.torrent.then((torrent) => {
       subscribeReceive(session, torrent, "close", release);
