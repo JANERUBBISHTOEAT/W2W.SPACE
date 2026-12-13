@@ -807,7 +807,8 @@ test.describe("responsive layout", () => {
         const notice = await seeded.boundingBox();
         return !!(notice && nav && notice.y >= nav.y + nav.height);
       }).toBe(true);
-      await page.screenshot({ path: testInfo.outputPath(`w2w-${browserName}-mobile-toast.png`) });
+      await expect(seeded).toHaveCSS("opacity", "1");
+      await page.screenshot({ path: testInfo.outputPath(`w2w-${browserName}-mobile-toast.png`), animations: "disabled" });
       await home.click();
       await expect(page.locator('.transfer-status-label [role="status"]')).toContainText("Seeding");
       for (const viewport of [

@@ -468,13 +468,14 @@ test("an encoded magnet with a tracker restarts a stalled receive after its prog
     // Wait for the document paste listener to be installed after hydration.
     await page.goto(application.baseURL + "/", { waitUntil: "networkidle" });
     await paste("magnet:?xt=urn:btih:" + share.id);
-    const progress = page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: /Downloading/ });
-    await expect(progress).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath("w2w-progress-before-dismiss.png") });
+    // Capture settled UI on both sides of Sonner's entrance and exit animations.
+    const progress = page.locator("[data-sonner-toast]").filter({ hasText: /Downloading/ });
+    await expect(progress).toHaveCSS("opacity", "1");
+    await page.screenshot({ path: testInfo.outputPath("w2w-progress-before-dismiss.png"), animations: "disabled" });
     await progress.locator("[data-title]").click();
     await expect(progress).toHaveCount(0);
     await expect(page.locator(".transfer-status")).toContainText("Downloading");
-    await page.screenshot({ path: testInfo.outputPath("w2w-progress-after-dismiss.png") });
+    await page.screenshot({ path: testInfo.outputPath("w2w-progress-after-dismiss.png"), animations: "disabled" });
     const download = page.waitForEvent("download", { timeout: 60000 });
     await paste("magnet:?" + params.toString());
     expect((await readFile(await (await download).path())).equals(bytes)).toBe(true);
