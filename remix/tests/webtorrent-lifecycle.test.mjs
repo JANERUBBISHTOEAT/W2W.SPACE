@@ -208,6 +208,80 @@ function fireTimer(timers, delay) {
   entry[1].callback();
 }
 
+test("pausing suspends scheduling and the stall timer while in-flight data still counts", async () => {
+  const { api, client, context, timers, toastCalls } = fixture();
+  context.now = 100_000;
+  vm.runInContext("Date.now = () => globalThis.now", context);
+  let requests = 0;
+  Object.assign(client.nextTorrent, {
+    ready: true, progress: 0.2, numPeers: 0,
+    _updateWire() { requests++; },
+    _update() { this._updateWire(); },
+  });
+  const torrent = await api.receiveFile(magnet);
+  const current = () => api.getTransferSnapshot().downloads[0];
+  const loading = () => toastCalls.filter(call => call.kind === "loading");
+  current().setPaused(true);
+  current().setPaused(true);
+  assert.equal(current().paused, true);
+  torrent._updateWire();
+  assert.equal(requests, 0);
+  assert.equal(timers.size, 0);
+  assert.equal(await api.receiveFile(magnet + "&tr=wss%3A%2F%2Fanother.example"), torrent);
+  assert.equal(client.addCalls.length, 1);
+  context.now += 25_000;
+  torrent.progress = 0.32;
+  torrent.emit("download", 1);
+  assert.equal(current().progress, 32);
+  assert.equal(timers.size, 0);
+  assert.equal(loading().length, 1);
+  current().setPaused(false);
+  current().setPaused(false);
+  assert.equal(requests, 1);
+  assert.equal(current().paused, false);
+  assert.equal(loading().at(-1).args[0], "Downloading 32%");
+  assert.equal(timers.size, 1);
+  context.now += 20_000;
+  fireTimer(timers, 20_000);
+  const warning = toastCalls.find(call => call.kind === "warning");
+  current().setPaused(true);
+  warning.args[1].action.onClick();
+  assert.equal(torrent.destroyed, false);
+  current().setPaused(false);
+  assert.equal(requests, 2);
+  assert.equal(timers.size, 1);
+});
+
+test("paused downloads respect dismissal, terminal in-flight completion and stale controls", async () => {
+  for (const end of ["done", "forget", "error", "close"]) {
+    const { api, client, timers, toastCalls } = fixture();
+    let wakes = 0;
+    Object.assign(client.nextTorrent, { _updateWire() {}, _update() { wakes++; } });
+    const first = await api.receiveFile(magnet);
+    const { setPaused } = api.getTransferSnapshot().downloads[0];
+    toastCalls.find(call => call.kind === "loading").args[1].onDismiss();
+    setPaused(true);
+    setPaused(false);
+    setPaused(true);
+    assert.equal(toastCalls.filter(call => call.kind === "loading").length, 1);
+    if (end === "forget") {
+      await api.forgetReceivedFile(hash);
+      assert.equal(first.destroyCalls, 1);
+    } else {
+      first.done = end === "done";
+      first.emit(end);
+    }
+    await setImmediate();
+    assert.equal(api.getTransferSnapshot().downloads.length, 0);
+    assert.equal(api.getTransferSnapshot().seeding, end === "done" ? 1 : 0);
+    assert.equal(timers.size, 0);
+    setPaused(false);
+    setPaused(true);
+    assert.equal(wakes, 1);
+    assert.equal(timers.size, 0);
+  }
+});
+
 test("the original loading toast waits for metadata and updates a single real percentage", async () => {
   const { api, context, timers, toastCalls } = fixture();
   context.now = 100_000;

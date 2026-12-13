@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import {
   createTransferState,
+  currentDownload,
   hasActiveTransfers,
 } from "../app/utils/transfer-state.ts";
 
@@ -18,6 +19,35 @@ class FakeTorrent extends EventEmitter {
     this.emit("close");
   }
 }
+
+test("controls target only the displayed file or an unambiguous single download", () => {
+  const first = Object.assign(new FakeTorrent(), { infoHash: "first", progress: 0.25 });
+  const second = Object.assign(new FakeTorrent(), { infoHash: "second", progress: 0.5 });
+  const toggle = () => {};
+  const controls = new Map([[first, { shareId: "first", paused: false, setPaused: toggle }]]);
+  const state = createTransferState(torrent => controls.get(torrent));
+  state.track(first);
+  assert.equal(currentDownload(state.snapshot()).setPaused, toggle);
+  assert.equal(currentDownload(state.snapshot(), "unrelated"), undefined);
+  state.track(second);
+  assert.equal(currentDownload(state.snapshot()), undefined);
+  assert.equal(currentDownload(state.snapshot(), "first").progress, 25);
+  assert.equal(currentDownload(state.snapshot(), "second").setPaused, undefined);
+
+  // Per-file changes matter even when the average and number remain constant.
+  first.progress = 0.5;
+  second.progress = 0.25;
+  controls.get(first).paused = true;
+  state.refresh();
+  assert.equal(currentDownload(state.snapshot(), "first").progress, 50);
+  assert.equal(currentDownload(state.snapshot(), "first").paused, true);
+  assert.equal(currentDownload(state.snapshot(), "second").paused, false);
+  first.done = true;
+  first.emit("done");
+  assert.equal(currentDownload(state.snapshot(), "first"), undefined);
+  assert.equal(currentDownload(state.snapshot()).shareId, "second");
+  assert.equal(state.snapshot().seeding, 1);
+});
 
 test("preparation protects pending work and each finish is idempotent", () => {
   const state = createTransferState();
