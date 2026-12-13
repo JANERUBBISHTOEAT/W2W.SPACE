@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { toast, Toaster } from "sonner";
+import { NOTIFICATION_DURATION_MS } from "~/utils/constants";
 
 function dismissBody(target: EventTarget | null) {
   if (!(target instanceof Element) || target.closest("button,a,input,[role=button]")) return false;
@@ -41,7 +42,7 @@ export default function Notifications() {
     };
   }, []);
   return <div className="notifications" ref={container}>
-    <Toaster richColors position="top-center" closeButton visibleToasts={1}
+    <Toaster richColors position="top-center" closeButton visibleToasts={1} duration={NOTIFICATION_DURATION_MS}
       toastOptions={{ closeButtonAriaLabel: "Dismiss notification" }} />
   </div>;
 }

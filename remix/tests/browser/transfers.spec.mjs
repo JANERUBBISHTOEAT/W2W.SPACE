@@ -445,6 +445,48 @@ for (const fullHistory of [false, true]) test(`an expired sent file can be resto
   }
 });
 
+test("the brief download notice clears on its own or by keyboard and leaves bottom progress visible", async ({ browser, application }) => {
+  const tracker = await startTracker();
+  const receiver = await localPeerContext(browser, application, tracker, { paused: true });
+  try {
+    const page = await receiver.context.newPage();
+    await page.goto(application.baseURL + "/", { waitUntil: "networkidle" });
+    const notice = page.locator("[data-sonner-toast]").filter({ hasText: /Downloading/ });
+    const status = page.locator(".transfer-status");
+    for (const [index, key] of ["Enter", "Space", null].entries()) {
+      if (!key) await page.setViewportSize({ width: 390, height: 844 });
+      const id = (index + 1).toString().repeat(40);
+      const response = await page.request.post(application.baseURL + "/api/new/token", {
+        form: { intent: "acquireToken", magnet: "magnet:?xt=urn:btih:" + id, filename: "example.txt", filesize: "12" },
+      });
+      expect(response.ok()).toBe(true);
+      const { token } = await response.json();
+      await page.getByRole("textbox", { name: "Share token", exact: true }).fill(token);
+      await page.getByRole("button", { name: "Receive", exact: true }).click();
+      await expect(notice).toHaveCSS("opacity", "1");
+      await expect(notice).toHaveAttribute("data-y-position", "top");
+      await expect(notice.locator("[data-close-button]")).toHaveCount(0);
+      await expect(status).toContainText("Downloading");
+      if (key) {
+        await notice.focus();
+        await notice.press(key);
+        await expect(notice).toHaveCount(0, { timeout: 2000 });
+      } else {
+        const home = page.locator("#mobile-home");
+        await home.click({ trial: true });
+        const bounds = await home.boundingBox();
+        expect((await notice.boundingBox()).y).toBeGreaterThanOrEqual(bounds.y + bounds.height);
+        await expect(notice).toHaveCount(0, { timeout: 6000 });
+      }
+      await expect(status).toContainText("Downloading");
+    }
+    expect(receiver.pageErrors).toEqual([]);
+  } finally {
+    await receiver.stop();
+    await tracker.stop();
+  }
+});
+
 test("an encoded magnet with a tracker restarts a stalled receive after its progress toast was dismissed", async ({ browser, application }, testInfo) => {
   test.setTimeout(100000);
   const tracker = await startTracker();

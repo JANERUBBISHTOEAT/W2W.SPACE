@@ -201,6 +201,88 @@ test("a later encoded magnet restarts stalled discovery with the missing tracker
   assert.equal(client.addCalls.length, 2);
 });
 
+function fireTimer(timers, delay) {
+  const entry = [...timers].find(([, timer]) => timer.delay === delay);
+  assert.ok(entry, `missing timer for ${delay}ms`);
+  timers.delete(entry[0]);
+  entry[1].callback();
+}
+
+test("one short download notice leaves live progress at the bottom", async () => {
+  const { api, context, timers, toastCalls } = fixture();
+  context.now = 100_000;
+  vm.runInContext("Date.now = () => globalThis.now", context);
+  const torrent = await api.receiveFile(magnet);
+  const intro = toastCalls.find(call => call.kind === "loading");
+  assert.match(intro.args[0], /bottom/);
+  assert.equal(intro.args[1].testId, intro.args[1].id);
+  for (let i = 1; i <= 6; i++) {
+    context.now += 1000;
+    torrent.progress = i / 10;
+    torrent.emit("download", 100);
+    if (i === 4) fireTimer(timers, 4000);
+    assert.equal(api.getTransferSnapshot().progress, i / 10);
+  }
+  await api.receiveFile(magnet);
+  assert.equal(toastCalls.filter(call => call.kind === "loading").length, 1);
+  assert.deepEqual(toastCalls.filter(call => call.kind === "dismiss").map(call => call.args[0]), [intro.args[1].id]);
+  assert.equal(api.getTransferSnapshot().downloading, 1);
+});
+
+test("dismissing the start notice keeps the stall warning and retry available without replaying it", async () => {
+  const { api, context, client, timers, toastCalls } = fixture();
+  context.now = 100_000;
+  vm.runInContext("Date.now = () => globalThis.now", context);
+  const first = await api.receiveFile(magnet);
+  toastCalls.find(call => call.kind === "loading").args[1].onDismiss();
+  assert.equal(timers.size, 1);
+  context.now += 20_000;
+  fireTimer(timers, 20_000);
+  const warning = toastCalls.find(call => call.kind === "warning");
+  assert.equal(warning.args[1].action.label, "Retry");
+  client.nextTorrent = new FakeTorrent();
+  warning.args[1].action.onClick();
+  await setImmediate();
+  assert.equal(first.destroyed, true);
+  assert.equal(client.addCalls.length, 2);
+  context.now += 20_000;
+  fireTimer(timers, 20_000);
+  assert.equal(toastCalls.filter(call => call.kind === "warning").length, 2);
+  client.nextTorrent.emit("download", 10);
+  assert.equal(toastCalls.at(-1).kind, "dismiss");
+  assert.equal(toastCalls.at(-1).args[0], warning.args[1].id);
+  assert.equal(toastCalls.filter(call => call.kind === "loading").length, 1);
+  assert.equal(api.getTransferSnapshot().downloading, 1);
+});
+
+test("quick completion, cancellation, error and close retire only the affected download notice", async () => {
+  for (const end of ["done", "forget", "error", "close"]) {
+    const { api, client, timers, toastCalls } = fixture();
+    const first = await api.receiveFile(magnet);
+    const other = "a".repeat(40);
+    client.get = async () => null;
+    client.nextTorrent = Object.assign(new FakeTorrent(), { infoHash: other });
+    const second = await api.receiveFile("magnet:?xt=urn:btih:" + other);
+    const ids = toastCalls.filter(call => call.kind === "loading").map(call => call.args[1].id);
+    assert.equal(new Set(ids).size, 2);
+    if (end === "forget") await api.forgetReceivedFile(hash);
+    else {
+      first.done = end === "done";
+      first.emit(end);
+    }
+    await setImmediate();
+    const dismissed = () => toastCalls.filter(call => call.kind === "dismiss").map(call => call.args[0]);
+    assert.ok(dismissed().includes(ids[0]), end);
+    assert.ok(!dismissed().includes(ids[1]), end);
+    assert.equal(timers.size, 2, end);
+    fireTimer(timers, 4000);
+    assert.ok(dismissed().includes(ids[1]));
+    assert.equal(second.destroyed, false);
+    second.destroy();
+    assert.equal(timers.size, 0, end);
+  }
+});
+
 test("dismissing download progress silences updates without cancelling the transfer", async () => {
   const { api, toastCalls, timers } = fixture();
   const torrent = await api.receiveFile(magnet);
