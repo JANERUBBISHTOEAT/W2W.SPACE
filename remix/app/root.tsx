@@ -155,7 +155,7 @@ export default function App() {
       </head>
       <body>
         <Notifications />
-        <TransferStatus />
+        <TransferStatus fileId={localFile?.shareId ?? fileId} />
         <Sidebar items={allItems} searching={Boolean(searching)} />
         <div
           className={

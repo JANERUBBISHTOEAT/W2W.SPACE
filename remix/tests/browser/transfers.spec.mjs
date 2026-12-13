@@ -100,6 +100,177 @@ async function localPeerContext(browser, application, tracker, { paused = false 
   };
 }
 
+async function measuredSeed(sender, application, name, size, announce = "wss://tracker.test/announce") {
+  const seed = await sender.context.newPage();
+  await seed.goto(application.baseURL);
+  await seed.route("**/test-torrent-peer.js", route => route.fulfill({
+    contentType: "text/javascript",
+    path: fileURLToPath(new URL("../../node_modules/webtorrent/dist/webtorrent.min.js", import.meta.url)),
+  }));
+  const metadata = await seed.evaluate(async ({ name, size, announce }) => {
+    const { default: WebTorrent } = await import("/test-torrent-peer.js");
+    const client = new WebTorrent({ uploadLimit: 512 * 1024 });
+    const bytes = new Uint8Array(size);
+    for (let i = 0; i < size; i++) bytes[i] = i % 251;
+    const file = new File([bytes], name);
+    const torrent = await new Promise((resolve, reject) => {
+      client.on("error", reject);
+      client.seed(file, { name, pieceLength: 16 * 1024, announce: [announce] }, resolve).on("error", reject);
+    });
+    // Measure actual protocol messages on the other end of the data channel.
+    const blocks = new Set();
+    const verified = new Set();
+    let requests = 0;
+    let requestedBytes = 0;
+    torrent.on("wire", wire => {
+      wire.on("request", (piece, offset, length) => {
+        requests++;
+        requestedBytes += length;
+        blocks.add(piece + ":" + offset);
+      });
+      wire.on("have", piece => verified.add(piece));
+    });
+    window.transferCounts = () => ({ requests, requestedBytes, distinct: blocks.size, verified: verified.size });
+    return { magnet: torrent.magnetURI, filename: torrent.name, filesize: String(torrent.length) };
+  }, { name, size, announce });
+  const response = await seed.request.post(application.baseURL + "/api/new/token", { form: { intent: "acquireToken", ...metadata } });
+  expect(response.ok()).toBe(true);
+  const { share } = await response.json();
+  return { share, counts: () => seed.evaluate(() => window.transferCounts()) };
+}
+
+async function receiveByToken(page, share) {
+  await page.getByRole("textbox", { name: "Share token", exact: true }).fill(share.token);
+  await page.getByRole("button", { name: "Receive", exact: true }).click();
+}
+
+async function verifyDownload(download, size, counts) {
+  const expected = Buffer.alloc(size);
+  for (let i = 0; i < size; i++) expected[i] = i % 251;
+  const bytes = await readFile(await download.path());
+  expect(bytes.equals(expected)).toBe(true);
+  const result = await counts();
+  expect(result.requestedBytes).toBe(size);
+  expect(result.distinct).toBe(result.requests);
+}
+
+test("pausing a live download stops peer requests and resumes without re-fetching blocks", async ({ browser, application }) => {
+  test.setTimeout(90000);
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const receiver = await localPeerContext(browser, application, tracker);
+  try {
+    const size = 6 * 1024 * 1024;
+    const { share, counts } = await measuredSeed(sender, application, "Sample.bin", size);
+    const page = await receiver.context.newPage();
+    await page.goto(application.baseURL);
+    await receiveByToken(page, share);
+    const status = page.locator(".transfer-status-message");
+    await expect(status).toContainText(/Downloading [1-9]\d%/, { timeout: 45000 });
+    const before = await counts();
+    expect(before.requests).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Pause download", exact: true }).click();
+    await expect(status).toContainText("Paused");
+    // Messages already in the pipeline may arrive and verify. No new block
+    // requests should reach the seed once the click has propagated.
+    await page.waitForTimeout(500);
+    const paused = await counts();
+    expect(paused.requestedBytes).toBeLessThan(size);
+    // The seed uses one block per piece. Each reply, including any still in
+    // flight at pause time, must pass verification and generate a HAVE.
+    await expect.poll(async () => (await counts()).verified, { timeout: 10000 }).toBe(paused.requests);
+    await page.waitForTimeout(1500);
+    const settled = await counts();
+    expect(settled.requests).toBe(paused.requests);
+    await expect(status).toContainText("Paused");
+    await expect(page.locator('[data-sonner-toast][data-type="loading"]')).toHaveCount(0);
+    const completed = page.waitForEvent("download", { timeout: 45000 });
+    void completed.catch(() => {});
+    await page.getByRole("button", { name: "Resume download", exact: true }).click();
+    await expect(status).toContainText("Downloading");
+    await expect(page.locator('[data-sonner-toast][data-type="loading"] [data-title]')).toHaveText(/^Downloading \d+(\.\d+)?%$/);
+    await verifyDownload(await completed, size, counts);
+    await expect(status).toContainText("Seeding");
+    expect(receiver.pageErrors).toEqual([]);
+    expect(sender.pageErrors).toEqual([]);
+  } finally {
+    await receiver.stop();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
+test("the file page pauses only its own download while another file downloads and an upload completes", async ({ browser, application }) => {
+  test.setTimeout(120000);
+  const tracker = await startTracker();
+  const sender = await localPeerContext(browser, application, tracker);
+  const receiver = await localPeerContext(browser, application, tracker);
+  const third = await localPeerContext(browser, application, tracker);
+  try {
+    const page = await receiver.context.newPage();
+    await page.goto(application.baseURL + "/new");
+    await page.getByRole("button", { name: /New File/ }).click();
+    const published = page.waitForResponse(r => /\/api\/[^/]+\/token$/.test(r.url()));
+    const outgoing = Buffer.from("Outgoing WebRTC file\n".repeat(65536));
+    await page.locator("#fileInput").setInputFiles({ name: "Outgoing.bin", mimeType: "application/octet-stream", buffer: outgoing });
+    const { share: upload } = await (await published).json();
+    await expect(page).toHaveURL(/\/files\/[^/]+\/?$/);
+    await expect(page.locator(".transfer-status-message")).toContainText("Seeding");
+    await page.getByRole("link", { name: "Home", exact: true }).click();
+    await expect.poll(() => tracker.publicURL).toBeTruthy();
+
+    const firstSize = 8 * 1024 * 1024;
+    const secondSize = 5 * 1024 * 1024;
+    const first = await measuredSeed(sender, application, "First.bin", firstSize, tracker.publicURL);
+    const second = await measuredSeed(sender, application, "Second.bin", secondSize, tracker.publicURL);
+    const downloads = new Map();
+    page.on("download", file => downloads.set(file.suggestedFilename(), file));
+    await receiveByToken(page, first.share);
+    await expect.poll(async () => (await first.counts()).verified, { timeout: 45000 }).toBeGreaterThan(0);
+    await receiveByToken(page, second.share);
+    await expect.poll(async () => (await second.counts()).verified, { timeout: 45000 }).toBeGreaterThan(0);
+    const select = async share => {
+      await page.locator('#sidebar-navigation a[href="/files/' + share.id + '"]').click();
+      await expect(page).toHaveURL(application.baseURL + "/files/" + share.id);
+    };
+    await expect(page.locator(".transfer-download-toggle")).toBeDisabled();
+    await select(first.share);
+    await page.getByRole("button", { name: "Pause download", exact: true }).click();
+    await expect(page.locator(".transfer-status-message")).toContainText("Paused");
+    await page.waitForTimeout(500);
+    const paused = await first.counts();
+    const other = await second.counts();
+    await select(second.share);
+    await expect(page.getByRole("button", { name: "Pause download", exact: true })).toBeEnabled();
+
+    // A third peer requests a file from the very tab with the paused receive.
+    const peer = await third.context.newPage();
+    await peer.goto(application.baseURL);
+    const uploaded = peer.waitForEvent("download", { timeout: 45000 });
+    void uploaded.catch(() => {});
+    await receiveByToken(peer, upload);
+    expect((await readFile(await (await uploaded).path())).equals(outgoing)).toBe(true);
+    await expect.poll(() => downloads.has("Second.bin"), { timeout: 45000 }).toBe(true);
+    await verifyDownload(downloads.get("Second.bin"), secondSize, second.counts);
+    expect((await second.counts()).requests).toBeGreaterThan(other.requests);
+    expect((await first.counts()).requests).toBe(paused.requests);
+    expect(downloads.has("First.bin")).toBe(false);
+    // The completed file's page must not silently retarget its button.
+    await expect(page.locator(".transfer-download-toggle")).toBeDisabled();
+    await select(first.share);
+    await page.getByRole("button", { name: "Resume download", exact: true }).click();
+    await expect.poll(() => downloads.has("First.bin"), { timeout: 45000 }).toBe(true);
+    await verifyDownload(downloads.get("First.bin"), firstSize, first.counts);
+    await expect(page.locator(".transfer-status-message")).toContainText("Seeding · 3 files");
+    expect([...receiver.pageErrors, ...sender.pageErrors, ...third.pageErrors]).toEqual([]);
+  } finally {
+    await third.stop();
+    await receiver.stop();
+    await sender.stop();
+    await tracker.stop();
+  }
+});
+
 async function expectReloadConfirmation(page) {
   // Chromium requires a real user gesture before displaying beforeunload.
   await page.locator('.transfer-status-label [role="status"]').click();

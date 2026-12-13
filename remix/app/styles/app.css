@@ -621,6 +621,7 @@ body:not(:has(.transfer-status)) #detail:has(#index-page) {
 }
 .transfer-status-message { min-width: 0; overflow-wrap: anywhere; }
 .transfer-status-hint { color: #636e7c; white-space: nowrap; }
+.transfer-download-toggle,
 .transfer-motion-toggle {
   flex: none;
   padding: 4px;
@@ -630,13 +631,14 @@ body:not(:has(.transfer-status)) #detail:has(#index-page) {
   color: inherit;
   font-size: 10px;
 }
-.transfer-motion-toggle i { color: inherit; }
+.transfer-download-toggle i, .transfer-motion-toggle i { color: inherit; }
+.transfer-download-toggle:disabled { opacity: .45; cursor: default; }
 .transfer-status--paused .transfer-tape::before { animation-play-state: paused; }
 .token-input-hint { display: block; margin-top: 8px; color: #777; font-size: 12px; }
 .token-input-hint[data-error="true"] { color: #b42318; }
 @media (max-width: 767px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .transfer-status-hint { display: none; }
-  .transfer-motion-toggle { min-width: 44px; min-height: 44px; }
+  .transfer-download-toggle, .transfer-motion-toggle { min-width: 44px; min-height: 44px; }
 
   #detail {
     padding: 1rem max(1rem, env(safe-area-inset-right, 0px)) max(1rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));

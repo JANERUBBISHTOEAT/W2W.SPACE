@@ -1,6 +1,20 @@
 import type { BrowserTorrent } from "./webtorrent.client";
 
+export interface DownloadControl {
+  shareId: string;
+  readonly paused: boolean;
+  setPaused(paused: boolean): void;
+}
+
+export interface DownloadSnapshot {
+  shareId: string;
+  progress: number;
+  paused: boolean;
+  setPaused?: DownloadControl["setPaused"];
+}
+
 export interface TransferSnapshot {
+  downloads: readonly DownloadSnapshot[];
   preparing: number;
   downloading: number;
   seeding: number;
@@ -9,12 +23,12 @@ export interface TransferSnapshot {
 }
 
 export const EMPTY_TRANSFERS: TransferSnapshot = {
-  preparing: 0, downloading: 0, seeding: 0, progress: 0, files: [],
+  preparing: 0, downloading: 0, seeding: 0, progress: 0, files: [], downloads: [],
 };
 
 // Transfers belong to the browser tab, not to a route. Unsubscribing a view
 // must never destroy a torrent or remove its completion handlers.
-export function createTransferState() {
+export function createTransferState(controlFor?: (torrent: BrowserTorrent) => DownloadControl | undefined) {
   let snapshot = EMPTY_TRANSFERS;
   const preparing = new Set<object>();
   const torrents = new Set<BrowserTorrent>();
@@ -22,16 +36,34 @@ export function createTransferState() {
   let files: TransferSnapshot["files"] = [];
   const publish = () => {
     const active = [...torrents].filter((torrent) => !torrent.destroyed);
-    const downloads = active.filter((torrent) => !torrent.done);
+    let total = 0;
+    const downloads = active.filter(torrent => !torrent.done).map(torrent => {
+      const control = controlFor?.(torrent);
+      const fraction = torrent.progress;
+      const progress = Number.isFinite(fraction) && fraction >= 0 && fraction <= 1 ? fraction : 0;
+      total += progress;
+      return {
+        shareId: control?.shareId ?? torrent.infoHash,
+        progress: Math.floor(progress * 100),
+        paused: control?.paused ?? false,
+        setPaused: control?.setPaused,
+      };
+    });
     const next = {
+      downloads,
       preparing: preparing.size,
       downloading: downloads.length,
       seeding: active.length - downloads.length,
-      progress: downloads.length ? Math.floor(downloads.reduce((sum, torrent) => sum + torrent.progress, 0) / downloads.length * 100) / 100 : 0,
+      progress: downloads.length ? Math.floor(total / downloads.length * 100) / 100 : 0,
       files,
     };
     if (snapshot.preparing === next.preparing && snapshot.downloading === next.downloading &&
-      snapshot.seeding === next.seeding && snapshot.progress === next.progress && snapshot.files === next.files) return;
+      snapshot.seeding === next.seeding && snapshot.progress === next.progress && snapshot.files === next.files &&
+      downloads.every((download, index) => {
+        const previous = snapshot.downloads[index];
+        return previous.shareId === download.shareId && previous.progress === download.progress &&
+          previous.paused === download.paused && previous.setPaused === download.setPaused;
+      })) return;
     snapshot = next;
     listeners.forEach((listener) => listener());
   };
@@ -101,6 +133,13 @@ export function createTransferState() {
       publish();
     },
   };
+}
+
+// A summary of several transfers must never pause a guessed target. A file
+// route stays scoped to that file even after its download completes.
+export function currentDownload(snapshot: TransferSnapshot, fileId?: string) {
+  if (fileId) return snapshot.downloads.find(download => download.shareId === fileId);
+  return snapshot.downloads.length === 1 ? snapshot.downloads[0] : undefined;
 }
 
 export function hasActiveTransfers(snapshot: TransferSnapshot) {
