@@ -1,4 +1,4 @@
-import { toast } from "sonner";
+import { toast, type ToastT } from "sonner";
 import { verifySeed } from "./verify-seed.client";
 import { seedStore } from "./seed-store.client";
 import { ownTransfer, watchSeedRemoval } from "./transfer-cleanup.client";
@@ -382,7 +382,9 @@ export function receiveFile(magnet: string, onReady?: (torrent: BrowserTorrent, 
         else {
           const toastId = `download-${identity}`;
           const progressOptions = {
-            id: toastId, testId: toastId, onDismiss: () => { session.progressHidden = true; },
+            id: toastId, testId: toastId,
+            // Sonner also calls onDismiss when the stall warning replaces the spinner.
+            onDismiss: (notice: ToastT) => { if (!notice?.delete) session.progressHidden = true; },
           };
           let lastUpdate = 0;
           const stallId = `download-stalled-${identity}`;

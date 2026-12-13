@@ -248,6 +248,29 @@ test("the loading title uses resumed progress and never invents a percentage", a
   }
 });
 
+test("replacing the spinner with a stall warning still allows progress after Retry", async () => {
+  const { api, context, client, timers, toastCalls } = fixture();
+  context.now = 100_000;
+  vm.runInContext("Date.now = () => globalThis.now", context);
+  await api.receiveFile(magnet);
+  const loading = () => toastCalls.filter(call => call.kind === "loading");
+  const first = loading()[0].args[1];
+  context.now += 20_000;
+  fireTimer(timers, 20_000);
+  const warning = toastCalls.find(call => call.kind === "warning");
+  first.onDismiss({ id: first.id, delete: true });
+  client.nextTorrent = new FakeTorrent();
+  warning.args[1].action.onClick();
+  await setImmediate();
+  assert.equal(loading().length, 2);
+  const retry = client.nextTorrent;
+  retry.ready = true;
+  retry.progress = 0.42;
+  retry.emit("ready");
+  assert.equal(loading().at(-1).args[0], "Downloading 42%");
+  retry.destroy();
+});
+
 test("dismissing the loading toast keeps stall recovery available without replaying it", async () => {
   const { api, context, client, timers, toastCalls } = fixture();
   context.now = 100_000;
