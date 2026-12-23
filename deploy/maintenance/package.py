@@ -13,6 +13,7 @@ import tarfile
 ALLOWED_FILES = (
     "deploy/maintenance/auto_release.py",
     "deploy/maintenance/maintenance.py",
+    "deploy/maintenance/www_redirect.py",
     "deploy/maintenance/index.html",
     "deploy/maintenance/nginx.conf",
     "deploy/maintenance/location-override.conf",
