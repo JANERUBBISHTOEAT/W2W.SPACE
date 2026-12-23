@@ -41,7 +41,11 @@ test("navigation swaps head tags, preserves the tab title and isolates token req
       data: { intent: "restore", content: "Local title" },
     });
     const text = await saved.json();
+    const accessFinished = page.waitForEvent("requestfinished", request =>
+      request.url() === app.baseURL + "/texts/" + text.id + ".data" &&
+      request.method() === "POST" && request.postData() === "intent=access");
     await page.goto(app.baseURL + "/token/" + text.token);
+    await accessFinished;
     await expect(page).toHaveTitle("Local title");
     await checkPrivate();
     await page.locator('#sidebar a[href="/"]').click();

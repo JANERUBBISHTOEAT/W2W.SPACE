@@ -277,7 +277,10 @@ function TextEditor({ text, pending, refreshFailed }: { text: LoadedText; pendin
       method: "POST",
       body: new URLSearchParams({ intent: "access" }),
       signal: controller.signal,
-    }).then((response) => {
+    }).then(async (response) => {
+      // Consume the small Single Fetch response. With no-store, leaving its
+      // body unread can keep the browser's access request open indefinitely.
+      await response.arrayBuffer();
       if (response.status === 404 || response.status === 410) void revalidate();
       else if (!response.ok) toast.error("Could not refresh this text share");
     }).catch((error: unknown) => {
