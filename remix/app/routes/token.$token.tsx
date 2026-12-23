@@ -1,4 +1,4 @@
-import { type LoaderFunctionArgs, redirect } from "react-router";
+import { type LoaderFunctionArgs, data, Link, redirect } from "react-router";
 import { resolveToken } from "~/utils/share.server";
 
 export const loader = async ({ params }: LoaderFunctionArgs) => {
@@ -9,5 +9,14 @@ export const loader = async ({ params }: LoaderFunctionArgs) => {
     // Pin the file selected by this request in case the alias is recycled before hydration.
     return redirect(`/?${new URLSearchParams({ token, shareId: result.share.id })}`);
   }
-  return redirect("/?message=Invalid+Token");
+  return data(null, { status: 404 });
 };
+
+export default function InvalidToken() {
+  return (
+    <section className="deleted-share">
+      <h1>Invalid or expired token</h1>
+      <Link to="/">Try another token</Link>
+    </section>
+  );
+}

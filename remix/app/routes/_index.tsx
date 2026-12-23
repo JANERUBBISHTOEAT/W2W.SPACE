@@ -11,6 +11,7 @@ import {
 } from "react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { isPublicHome } from "../../indexing.mjs";
 import { resolveToken } from "~/utils/share.server";
 import { beginFileReceive, createPastedFile, withFileHistoryLock } from "~/utils/files.local";
 import type { PublicShare } from "~/utils/files.local";
@@ -348,9 +349,11 @@ export default function Index() {
       </div>
       <DownloadLinks />
       <div className="footer">
-        <a className="visitor-badge" href="https://visitorbadge.io/status?path=https%3A%2F%2Fw2w.space%2F">
-          <img src="https://api.visitorbadge.io/api/combined?path=https%3A%2F%2Fw2w.space%2F&countColor=%2337d67a&style=plastic&labelStyle=none" alt="Visitor badge" />
-        </a>
+        {isPublicHome(location.pathname, location.search) && (
+          <a className="visitor-badge" href="https://visitorbadge.io/status?path=https%3A%2F%2Fw2w.space%2F">
+            <img src="https://api.visitorbadge.io/api/combined?path=https%3A%2F%2Fw2w.space%2F&countColor=%2337d67a&style=plastic&labelStyle=none" alt="Visitor badge" />
+          </a>
+        )}
         <a className="github-link" href="https://janerubbishtoeat.github.io/W2W.SPACE/#why-w2w">| Why W2W?</a>
         <a className="github-link" href="https://github.com/JANERUBBISHTOEAT/W2W.SPACE">| View on GitHub</a>
       </div>
