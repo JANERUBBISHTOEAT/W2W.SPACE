@@ -5,6 +5,8 @@ import { clearTimeout, setTimeout } from "node:timers";
 import { fileURLToPath } from "node:url";
 import { createRequestHandler } from "@react-router/express";
 import express from "express";
+import onHeaders from "on-headers";
+import { isPublicHome, privateRobots } from "./indexing.mjs";
 import proxyaddr from "proxy-addr";
 import { closeRejectedUpload } from "./upload-response.mjs";
 import { monacoAssetPath, monacoAssets } from "./monaco-assets.mjs";
@@ -79,6 +81,24 @@ app.use("/assets", express.static(fileURLToPath(new URL("./build/client/assets/"
 }));
 app.use(express.static(fileURLToPath(new URL("./build/client/", import.meta.url)), { maxAge: "1h" }));
 app.use(express.static(fileURLToPath(new URL("./public/", import.meta.url)), { maxAge: "1h" }));
+// Only dynamic responses reach here. Preserve static/Monaco asset caching.
+// Apply once after the router has appended its own headers, including on
+// redirects, resource routes, Single Fetch .data requests and error pages.
+app.use((request, response, next) => {
+  const read = request.method === "GET" || request.method === "HEAD";
+  const query = request.originalUrl.indexOf("?");
+  const search = query < 0 ? "" : request.originalUrl.slice(query);
+  const publicHome = read && isPublicHome(request.path, search);
+  onHeaders(response, function applyIndexingPolicy() {
+    this.setHeader("Referrer-Policy", "no-referrer");
+    if (!publicHome || this.statusCode !== 200) {
+      this.setHeader("X-Robots-Tag", privateRobots);
+      this.setHeader("Cache-Control", "no-store");
+    }
+  });
+  next();
+});
+
 // Keep the request body untouched for React Router's streaming/form handling.
 app.use(closeRejectedUpload);
 app.use(createRequestHandler({ build, mode: process.env.NODE_ENV }));

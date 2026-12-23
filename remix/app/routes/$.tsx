@@ -1,6 +1,12 @@
-import { redirect } from "react-router";
+import { data, Link } from "react-router";
 
-// Match any unknown page and redirect
-export const loader = async () => {
-  return redirect("/?message=Page+Not+Found");
-};
+export const loader = () => data(null, { status: 404 });
+
+export default function NotFound() {
+  return (
+    <section className="deleted-share">
+      <h1>Page not found</h1>
+      <Link to="/">Return home</Link>
+    </section>
+  );
+}

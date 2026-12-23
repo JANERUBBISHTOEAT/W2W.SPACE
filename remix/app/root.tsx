@@ -9,6 +9,7 @@ import {
   Outlet,
   Scripts,
   ScrollRestoration,
+  useLocation,
   useMatches,
   useNavigation,
 } from "react-router";
@@ -19,7 +20,8 @@ import appStyles from "~/styles/app.css?url";
 import textEditorStyles from "~/styles/text-editor.css?url";
 import sidebarStyles from "~/styles/sidebar.css?url";
 import "sonner/dist/styles.css";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { canonicalHome, isPublicHome, privateRobots } from "../indexing.mjs";
 import { listLocalFiles, refreshLocalFileShares, useLocalFiles } from "~/utils/files.local";
 import type { PublicShare } from "~/utils/files.local";
 import { setTextAvailability, useLocalTexts } from "~/utils/texts.local";
@@ -132,6 +134,12 @@ export default function App() {
     ...files.map((file) => ({ kind: "file" as const, record: file })),
     ...texts.map((text) => ({ kind: "text" as const, record: text })),
   ].sort((a, b) => b.record.createdAt.localeCompare(a.record.createdAt));
+  const { pathname, search } = useLocation();
+  const publicHome = isPublicHome(pathname, search);
+  // Preserve local tab titles after hydration without publishing a text
+  // title (possibly its first line) in the initial document head.
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => { setHydrated(true); }, []);
   const matches = useMatches();
   const currentText = matches.find(match => match.id === "routes/texts.$textId");
   const currentFile = matches.find(match => match.id === "routes/files.$fileId" || match.id === "routes/files.$fileId_.edit");
@@ -149,7 +157,12 @@ export default function App() {
         <meta charSet="utf-8" />
         <meta name="referrer" content="no-referrer" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <title>{title}</title>
+        <title>{hydrated ? title : "W2W"}</title>
+        {publicHome ? (
+          <link rel="canonical" href={canonicalHome} />
+        ) : (
+          <meta name="robots" content={privateRobots} />
+        )}
         <Meta />
         <Links />
       </head>
