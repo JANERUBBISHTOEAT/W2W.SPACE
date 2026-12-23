@@ -119,7 +119,8 @@ class AutoRelease:
         require(DIGEST.fullmatch(self.args.image or ""), "Expected an immutable release image digest")
         require(self.package.is_absolute() and not self.package.is_symlink() and self.package.is_dir(), "Expected the verified private source package")
         require(self.package.resolve() == HERE.parents[1], "Package root must be this coordinator's verified source bundle")
-        for name in ("deploy/maintenance/auto_release.py", "deploy/maintenance/maintenance.py", "deploy/maintenance/index.html",
+        for name in ("deploy/maintenance/auto_release.py", "deploy/maintenance/maintenance.py", "deploy/maintenance/www_redirect.py",
+                     "deploy/maintenance/index.html",
                      "deploy/maintenance/nginx.conf", "deploy/maintenance/location-override.conf", "remix/update.sh"):
             source = self.package / name
             require(source.is_file() and not source.is_symlink(), "A required regular bundle source is missing")
@@ -447,11 +448,19 @@ def main():
     parser.add_argument("--ca-file")
     parser.add_argument("--probe-address")
     parser.add_argument("--https-port", type=int, default=443)
+    parser.add_argument("--install-www", action="store_true")
     args = parser.parse_args()
     require(1 <= args.https_port <= 65535, "Expected a valid HTTPS port")
     os.umask(0o077)
     result = AutoRelease(args).run()
-    print(json.dumps(result, sort_keys=True))
+    print(json.dumps(result, sort_keys=True), flush=True)
+    # A failed, independently locked www migration must never undo a healthy app.
+    if args.install_www and result["committed"] and result["exit_code"] == 0:
+        from www_redirect import install
+        print("App committed. Checking independent www routing and ACME.", flush=True)
+        with ReleaseLock(release_state_directory()):
+            install(args)
+        print("Verified www TLS, HTTP and HTTPS redirects, and unchanged apex health.")
     return result["exit_code"]
 
 

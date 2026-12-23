@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 EXPECTED_FILES = (
     "deploy/maintenance/auto_release.py",
     "deploy/maintenance/maintenance.py",
+    "deploy/maintenance/www_redirect.py",
     "deploy/maintenance/index.html",
     "deploy/maintenance/nginx.conf",
     "deploy/maintenance/location-override.conf",
@@ -852,7 +853,7 @@ raise SystemExit(int(os.environ['W2W_BUNDLE_TEST_SSH_EXIT']))
         self.forbidden_log = self.directory / "forbidden.log"
 
     def run_transport(self, returncode, *, health_url="https://uncontacted.invalid/health", compose_dir=None,
-                      main_sha=None, gh_exit=0):
+                      main_sha=None, gh_exit=0, action_env=None):
         body = '''
 source "$1" help >/dev/null
 repo_dir=$2
@@ -872,6 +873,8 @@ run_bundle_remote
         if main_sha is not None:
             environment.update(GITHUB_ACTIONS="true", GITHUB_REPOSITORY="example/w2w",
                                W2W_TEST_MAIN_SHA=main_sha, W2W_TEST_GH_EXIT=str(gh_exit))
+        if action_env:
+            environment.update(action_env)
         return subprocess.run(["bash", "-c", body, "fixture-transport", str(HERE.parents[1] / "deploy-auto.sh"),
                                str(self.repo), self.revision, str(compose_dir or self.directory / "compose path with spaces"), health_url],
                               env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
@@ -886,6 +889,24 @@ run_bundle_remote
         self.assertLessEqual(attempts[0]["archive_bytes"], 1_048_576)
         self.assertFalse(self.forbidden_log.exists(), "Transport must not independently curl, roll back or call Docker")
         return attempts[0]
+
+    def test_only_coordinated_main_push_requests_www(self):
+        event = self.directory / "event.json"
+        env = dict(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="push", GITHUB_SHA=self.revision,
+                   GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY="JANERUBBISHTOEAT/W2W.SPACE",
+                   GITHUB_EVENT_PATH=str(event), W2W_TEST_MAIN_SHA=self.revision, W2W_TEST_GH_EXIT="0")
+        gh = self.bin / "gh"
+        gh.write_text(gh.read_text().replace("example/w2w", env["GITHUB_REPOSITORY"]))
+        for mode in ("first", "later", "dispatch", "mismatch"):
+            event.write_text(json.dumps({"before": "f" * 40 if mode == "later" else
+                                         "1873b14234fda7c15bed43a31f995907f5efd47d",
+                                         "after": "e" * 40 if mode == "mismatch" else self.revision}))
+            current = dict(env, GITHUB_EVENT_NAME="workflow_dispatch" if mode == "dispatch" else "push")
+            result = self.run_transport(0, health_url="https://w2w.space/health", action_env=current)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            command = shlex.split(self.assert_one_bounded_send()["arguments"][-1])
+            self.assertEqual("--install-www" in command, mode == "first", mode)
+            self.ssh_log.unlink()
 
     def test_superseded_actions_run_skips_ssh(self):
         result = self.run_transport(0, main_sha="f" * 40)

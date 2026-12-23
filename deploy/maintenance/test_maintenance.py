@@ -69,7 +69,7 @@ class Smoke:
                        "script_sha256": self.sha(HERE / "maintenance.py"), "checks": [],
                        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         self.report["source_sha256"] = {name: self.sha(HERE / name) for name in
-                                        ("maintenance.py", "nginx.conf", "location-override.conf", "index.html")}
+                                        ("maintenance.py", "www_redirect.py", "nginx.conf", "location-override.conf", "index.html")}
         self.network_created = False
 
     @staticmethod
@@ -89,15 +89,15 @@ class Smoke:
     def record_check(self, name, **details):
         self.report["checks"].append({"name": name, "status": "passed", **details})
 
-    def request(self, path="/", method="GET", tls=True, extra=None):
+    def request(self, path="/", method="GET", tls=True, extra=None, host=HOST, ca=None):
         port = self.https_port if tls else self.http_port
         raw = socket.create_connection(("127.0.0.1", port), timeout=5)
         transport = raw
         if tls:
-            context = ssl.create_default_context(cafile=str(self.cert))
-            transport = context.wrap_socket(raw, server_hostname=HOST)
+            context = ssl.create_default_context(cafile=str(ca or self.cert))
+            transport = context.wrap_socket(raw, server_hostname=host)
         try:
-            headers = {"Host": HOST, "Connection": "close", **(extra or {})}
+            headers = {"Host": host, "Connection": "close", **(extra or {})}
             if method == "POST":
                 headers["Content-Length"] = "0"
             transport.sendall((method + " " + path + " HTTP/1.1\r\n" +
@@ -271,7 +271,71 @@ http.createServer((req,res)=>{
         self.record_check("shared release lock uses explicit override, then XDG_STATE_HOME and refuses contention",
                           scope="main() with a no-Docker fixture")
 
+    def check_www(self):
+        import www_redirect as www
+
+        host = "www." + HOST
+        hook = self.work / "vhost" / (host + "_location_override")
+        self.module.atomic(hook, www.LOCATION, 0o644, exclusive=True)
+        name = self.network + "-www"
+        container = www.start(self.network, host, name, self.labels)
+        cert = self.work / "certs" / (host + ".crt")
+        key = self.work / "certs" / (host + ".key")
+
+        def assert_redirect(path, method, tls):
+            status, headers, _ = self.request(path, method=method, tls=tls, host=host, ca=cert,
+                                               extra={"X-Forwarded-Host": "unrelated.invalid"})
+            assert status == 308 and headers.get("location") == "https://w2w.space" + path, (status, headers)
+            assert headers.get("cache-control") == "no-store"
+            assert headers.get("referrer-policy") == "no-referrer"
+
+        def assert_challenge():
+            status, _, body = self.request("/.well-known/acme-challenge/synthetic-token", tls=False, host=host)
+            assert status == 200 and body == b"acme-fixture"
+            assert self.request("/.well-known/acme-challenge/missing", tls=False, host=host)[0] == 404
+
+        try:
+            self.eventually(lambda: assert_redirect("/", "GET", False))
+            assert_challenge()
+            self.normal_health()
+            # Simulate a separate certificate arriving after the HTTP-01 check.
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "1", "-nodes",
+                            "-keyout", str(key), "-out", str(cert), "-subj", "/CN=" + host,
+                            "-addext", "subjectAltName=DNS:" + host], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.docker("exec", self.proxy, "docker-gen", "/app/nginx.tmpl", "/etc/nginx/conf.d/default.conf")
+            self.docker("exec", self.proxy, "nginx", "-t")
+            self.docker("exec", self.proxy, "nginx", "-s", "reload")
+            self.eventually(lambda: assert_redirect("/", "GET", True))
+            assert_challenge()
+            for tls in (True, False):
+                for path, method in [("/", "HEAD"), ("/files/synthetic?x=a%2Fb&x=2", "GET"),
+                                     ("/texts/synthetic", "POST"), ("//unrelated.invalid/path?hello", "GET")]:
+                    assert_redirect(path, method, tls)
+            config = self.docker("exec", self.proxy, "cat", "/etc/nginx/conf.d/default.conf")
+            assert "include /etc/nginx/vhost.d/" + hook.name + ";" in config
+            assert "/etc/nginx/certs/" + host + ".crt;" in config
+            assert self.inspect(name, "{{json .State.Running}}")
+            assert not self.inspect(name, "{{json .HostConfig.PortBindings}}")
+            assert self.docker("exec", name, "curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}",
+                               "http://127.0.0.1:8080/") == "308"
+            self.normal_health()
+            self.tool("inspect")
+            self.record_check("www HTTP-01, separate TLS, one-hop permanent redirects and apex coexistence")
+        finally:
+            def removed():
+                assert hook.name not in self.docker("exec", self.proxy, "cat", "/etc/nginx/conf.d/default.conf")
+            try:
+                self.docker("rm", "-f", container)
+                self.eventually(removed)
+                hook.unlink()
+            finally:
+                key.unlink(missing_ok=True)
+                cert.unlink(missing_ok=True)
+        self.eventually(self.normal_health)
+
     def run_checks(self):
+        self.check_www()
         tool = self.module.Maintenance(self.args)
         # Exercise the pinned docker-gen YAML parser with declarations that have no VIRTUAL_HOST.
         for host, allowed in [("unrelated.test", True), (HOST, False)]:

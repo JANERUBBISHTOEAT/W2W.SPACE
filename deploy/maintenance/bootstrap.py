@@ -16,6 +16,7 @@ import tarfile
 ALLOWED_FILES = (
     "deploy/maintenance/auto_release.py",
     "deploy/maintenance/maintenance.py",
+    "deploy/maintenance/www_redirect.py",
     "deploy/maintenance/index.html",
     "deploy/maintenance/nginx.conf",
     "deploy/maintenance/location-override.conf",
@@ -133,6 +134,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for argument in ("compose-dir", "host", "image", "revision", "archive-sha256", "manifest-sha256"):
         parser.add_argument("--" + argument, required=True)
+    parser.add_argument("--install-www", action="store_true")
     args = parser.parse_args()
     require(os.environ.get("W2W_RELEASE_APPROVED") == "1", "Release must be coordinated")
     verified = inspect_bundle(sys.stdin.buffer.read(MAX_ARCHIVE_BYTES + 1), revision=args.revision,
@@ -143,6 +145,8 @@ def main():
     command = [sys.executable, str(stage / "deploy/maintenance/auto_release.py"), "--package-root", str(stage)]
     for name in ("compose_dir", "host", "image", "revision"):
         command.extend(["--" + name.replace("_", "-"), getattr(args, name)])
+    if args.install_www:
+        command.append("--install-www")
     environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     # Preserve the SSH process identity so signals reach the coordinator rather
     # than killing an intermediate receiver and leaving an orphaned release.

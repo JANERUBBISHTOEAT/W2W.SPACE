@@ -9,9 +9,48 @@ The server Compose directory has been confirmed as
 `/home/zheyuan_wei2003/CSCC09-24F-Project/remix`; scripts still require an explicit
 `DEPLOY_DIR` so operators can check the selected installation. The public health
 URL must be confirmed before release.
-These scripts do not change SSH authentication, QQ-bot services, certificates,
+Ordinary application releases do not change SSH authentication, QQ-bot services, certificates,
 proxy images or trust policy, Redis versions, or the production data schema.
 The release controller temporarily installs an owned nginx maintenance hook.
+
+## Independent www redirect
+
+The coordinated main push from `1873b14234fda7c15bed43a31f995907f5efd47d`
+requests a one-time `--install-www` step in the existing verified bundle.
+The runner gates it on this repository, push event, matching revisions, main
+ref and exact production health URL. A manual dispatch or subsequent push
+does not install it. The app commits first. The www operation reacquires
+the same release lock and rechecks the public version before changing routing.
+A www error fails the job separately and leaves the committed app in place.
+Inspect both results before taking any action. Do not blindly rerun this push.
+
+The independent `w2w-www-redirect` container uses the existing pinned proxy
+image as an unprivileged nginx process on the current network. It has no
+published ports, Docker socket, application data or certificate mounts.
+The existing ACME companion handles issuance and renewal for just
+`www.w2w.space`. The www-specific location override sends HTTP and HTTPS
+directly to the fixed HTTPS apex with a 308, retaining the original URI.
+The dedicated HTTP-01 path stays available. The redirect location disables
+access logs and sends no-store and no-referrer. Existing apex logging is unchanged.
+Keep this container and the www override when rotating application images.
+Coordinate recreation before replacing the Compose network.
+
+For verification, use ordinary TLS validation on both hostnames. Check the
+first Location on HTTP and HTTPS for `www.w2w.space/` and a synthetic path
+with encoded and repeated parameters. Confirm the apex health revision
+and a single homepage canonical. Never publish active share URLs in logs.
+The isolated proxy rehearsal uses synthetic certificates and tests HTTP-01
+routing. Only production verification proves live issuance.
+
+An unsuccessful verification removes only the exact newly created container,
+regenerates and tests the proxy, then removes the unchanged www override
+once unreferenced. If interrupted, inspect the service identity and proxy
+configuration before recovery. For an intentional rollback under the release
+lock, confirm the exact container ID, image and `space.w2w.www-redirect=v1`
+label, then remove that ID. Wait for docker-gen to remove the www server and
+its include, verify `nginx -t` and the public apex, and remove only the
+unchanged `vhost/www.w2w.space_location_override` matching `LOCATION` in
+`www_redirect.py`. Leave all certificate and ACME state to the companion.
 
 ## GitHub Actions automation
 
@@ -220,7 +259,7 @@ W2W_RELEASE_APPROVED=1 ./deploy-auto.sh release
 ```
 
 The script checks the clean, locally verified commit and packages a fixed list
-of six public Git blobs: the release controller, maintenance controller, HTML,
+of seven public Git blobs including the release, maintenance and www controllers, HTML,
 two nginx snippets, and `remix/update.sh`. A bounded plain USTAR archive and its
 manifest have separately pinned SHA-256 checksums. The receiver rejects extra,
 duplicate, linked or ambiguous paths before staging source in an exclusive

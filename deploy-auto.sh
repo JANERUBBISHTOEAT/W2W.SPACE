@@ -190,6 +190,7 @@ with Path(output).open("xb") as stream:
 PY
   command=$(python3 - "$metadata_file" "$bootstrap_file" "$DEPLOY_DIR" "$RELEASE_HEALTH_URL" "$RELEASE_IMAGE" "$revision" <<'PY'
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -208,6 +209,15 @@ if metadata["revision"] != revision:
 command = ["env", "W2W_RELEASE_APPROVED=1", "PYTHONDONTWRITEBYTECODE=1", "python3", "-c", Path(bootstrap_path).read_text(),
            "--compose-dir", compose_dir, "--host", url.hostname, "--image", image, "--revision", revision,
            "--archive-sha256", metadata["archive_sha256"], "--manifest-sha256", metadata["manifest_sha256"]]
+# One coordinated production migration, only on the push replacing PR #46.
+# Later pushes, forks, manual dispatches and ordinary releases stay app-only.
+if (os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_EVENT_NAME") == "push"
+        and os.environ.get("GITHUB_REPOSITORY", "").lower() == "janerubbishtoeat/w2w.space"
+        and os.environ.get("GITHUB_REF") == "refs/heads/main" and os.environ.get("GITHUB_SHA") == revision
+        and health_url == "https://w2w.space/health"):
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    if event.get("before") == "1873b14234fda7c15bed43a31f995907f5efd47d" and event.get("after") == revision:
+        command.append("--install-www")
 print(shlex.join(command))
 PY
   )
@@ -227,7 +237,7 @@ PY
   if (( result == 255 )); then
     printf '%s\n' 'SSH transport ended without a confirmed result. Inspect the server transaction before any retry; this command will not resend the release.' >&2
   elif (( result != 0 )); then
-    printf '%s\n' 'Release did not complete successfully. Review the server result: recovery may have restored the prior version or retained maintenance.' >&2
+    printf '%s\n' 'Remote operation failed. Check the release result before retrying. The app may have committed before a separate www error.' >&2
   fi
   return "$result"
 )
